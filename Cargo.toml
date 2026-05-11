@@ -1,0 +1,32 @@
+[package]
+name = "weeb3_secure_vault"
+version = "0.0.1"
+edition = "2024"
+description = "Rust/WASM secure-origin vault for weeb-3 batch/feed keys with memory-only temp auth"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde-wasm-bindgen = "0.6"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "Window", "Document", "Element", "HtmlElement", "MessageEvent", "MessagePort",
+  "MessageChannel", "Event", "EventTarget", "console",
+] }
+indexed_db_futures = { git = "https://github.com/Alorel/rust-indexed-db.git", features = ["serde", "indices", "async-upgrade"] }
+alloy-primitives = "1.5.7"
+alloy-signer = { git = "https://github.com/alloy-rs/alloy.git" }
+alloy-signer-local = { git = "https://github.com/alloy-rs/alloy.git" }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["rand_core"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+getrandom = { version = "0.3.3", features = ["wasm_js"] }
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+zeroize = "1.8"

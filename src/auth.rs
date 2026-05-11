@@ -1,0 +1,403 @@
+use crate::errors::{VaultError, js_err};
+use crate::storage::{VaultStorage, normalize_wallet_address_hex};
+use crate::types::{
+    STORE_TEMP_AUTH_GRANTS, TempAuthGrant, TempAuthGrantInput, TempAuthProof,
+    TempAuthSignedRequest, VaultConfig, VaultPermission, WalletTempAuthConfirmation,
+};
+use alloy_primitives::Signature as EthSignature;
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use js_sys::Date;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::str::FromStr;
+use wasm_bindgen::prelude::*;
+use zeroize::Zeroize;
+
+pub struct TempAuthPermissionCheck<'a> {
+    pub client_origin: &'a str,
+    pub request_id: &'a str,
+    pub op: &'a str,
+    pub app_id: &'a str,
+    pub manifest_hash: &'a Option<String>,
+    pub permission: VaultPermission,
+    pub proof: &'a TempAuthProof,
+    pub payload: &'a Value,
+}
+
+struct TempAuthSignatureCheck<'a> {
+    client_origin: &'a str,
+    request_id: &'a str,
+    op: &'a str,
+    app_id: &'a str,
+    manifest_hash: &'a Option<String>,
+    public_key_hex: &'a str,
+    proof: &'a TempAuthProof,
+    payload: &'a Value,
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_namespace = ["window", "__weeb3SecureWallet"], js_name = authorizeTempAuth)]
+    async fn js_authorize_temp_auth(payload: JsValue) -> Result<JsValue, JsValue>;
+}
+
+#[wasm_bindgen]
+pub struct TempAuthSigner {
+    key: Option<SigningKey>,
+}
+
+#[wasm_bindgen]
+impl TempAuthSigner {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Result<TempAuthSigner, JsValue> {
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed)
+            .map_err(|e| JsValue::from_str(&format!("temp auth random failed: {e:?}")))?;
+        let key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        Ok(Self { key: Some(key) })
+    }
+    #[wasm_bindgen(js_name = publicKeyHex)]
+    pub fn public_key_hex(&self) -> Result<String, JsValue> {
+        let Some(key) = &self.key else {
+            return Err(JsValue::from_str("temp auth key has been forgotten"));
+        };
+        Ok(hex::encode(key.verifying_key().to_bytes()))
+    }
+    #[wasm_bindgen(js_name = signUtf8)]
+    pub fn sign_utf8(&self, message: String) -> Result<String, JsValue> {
+        let Some(key) = &self.key else {
+            return Err(JsValue::from_str("temp auth key has been forgotten"));
+        };
+        Ok(hex::encode(key.sign(message.as_bytes()).to_bytes()))
+    }
+    #[wasm_bindgen(js_name = forget)]
+    pub fn forget(&mut self) {
+        self.key = None;
+    }
+}
+
+pub fn payload_hash_hex(payload: &Value) -> Result<String, VaultError> {
+    Ok(hex::encode(Sha256::digest(stable_json(payload).as_bytes())))
+}
+
+fn stable_json(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(v) => {
+            if *v {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            }
+        }
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()),
+        Value::Array(values) => format!(
+            "[{}]",
+            values.iter().map(stable_json).collect::<Vec<_>>().join(",")
+        ),
+        Value::Object(map) => {
+            let mut keys = map.keys().collect::<Vec<_>>();
+            keys.sort();
+            let inner = keys
+                .into_iter()
+                .map(|k| {
+                    let key = serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string());
+                    format!("{key}:{}", stable_json(&map[k]))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{{{inner}}}")
+        }
+    }
+}
+
+pub async fn authorize_temp_auth(
+    storage: &VaultStorage,
+    config: &VaultConfig,
+    client_origin: &str,
+    input: TempAuthGrantInput,
+) -> Result<TempAuthGrant, VaultError> {
+    let public_key_hex = normalize_public_key_hex(&input.temp_auth_public_key_hex)?;
+    if !config.trusted_shell_build_ids.is_empty() {
+        let Some(build_id) = input.shell_build_id.as_ref() else {
+            return Err(VaultError::denied("official shell build id is required"));
+        };
+        if !config
+            .trusted_shell_build_ids
+            .iter()
+            .any(|id| id == build_id)
+        {
+            return Err(VaultError::denied(format!(
+                "untrusted shell build id: {build_id}"
+            )));
+        }
+    }
+    let now = Date::now();
+    let ttl = if input.ttl_ms == 0 {
+        12 * 60 * 60 * 1000
+    } else {
+        input.ttl_ms
+    } as f64;
+    let expires_at_ms = now + ttl;
+    let authorization_payload = serde_json::json!({
+        "kind": "weeb3-secure-temp-auth-wallet-authorization-v1",
+        "vaultOrigin": config.vault_origin,
+        "clientOrigin": client_origin,
+        "appId": input.app_id,
+        "manifestHash": input.manifest_hash,
+        "tempAuthPublicKeyHex": public_key_hex,
+        "shellBuildId": input.shell_build_id,
+        "shellInstanceNonce": input.shell_instance_nonce,
+        "permissions": input.permissions,
+        "allowedTopics": input.allowed_topics,
+        "createdAtMs": now,
+        "expiresAtMs": expires_at_ms,
+    });
+    let confirmation: WalletTempAuthConfirmation = if config.require_confirm_for_temp_auth {
+        let payload_js = serde_wasm_bindgen::to_value(&authorization_payload).map_err(|e| {
+            VaultError::internal(format!("wallet authorization payload encode failed: {e}"))
+        })?;
+        let result = js_authorize_temp_auth(payload_js).await.map_err(js_err)?;
+        serde_wasm_bindgen::from_value(result).map_err(|e| {
+            VaultError::internal(format!("wallet authorization result decode failed: {e}"))
+        })?
+    } else {
+        WalletTempAuthConfirmation {
+            wallet_address_hex: "0000000000000000000000000000000000000000".to_string(),
+            signature_hex: "dev-no-wallet-confirmation".to_string(),
+            message: authorization_payload.to_string(),
+        }
+    };
+    let wallet_address_hex = if config.require_confirm_for_temp_auth {
+        verify_wallet_confirmation(&confirmation, &authorization_payload)?
+    } else {
+        confirmation.wallet_address_hex.clone()
+    };
+    let grant = TempAuthGrant {
+        client_origin: client_origin.to_string(),
+        app_id: input.app_id,
+        manifest_hash: input.manifest_hash,
+        temp_auth_public_key_hex: public_key_hex.clone(),
+        shell_build_id: input.shell_build_id,
+        shell_instance_nonce: input.shell_instance_nonce,
+        permissions: input.permissions,
+        allowed_topics: input.allowed_topics,
+        wallet_address_hex,
+        wallet_authorization_message: confirmation.message,
+        wallet_authorization_signature_hex: confirmation.signature_hex,
+        revoked: false,
+        created_at_ms: now,
+        expires_at_ms,
+        last_used_at_ms: now,
+    };
+    storage
+        .set_json(STORE_TEMP_AUTH_GRANTS, &public_key_hex, &grant)
+        .await?;
+    Ok(grant)
+}
+
+fn verify_wallet_confirmation(
+    confirmation: &WalletTempAuthConfirmation,
+    authorization_payload: &Value,
+) -> Result<String, VaultError> {
+    let wallet_address_hex = normalize_wallet_address_hex(&confirmation.wallet_address_hex)?;
+    let payload_json = stable_json(authorization_payload);
+    let expected_message = [
+        "weeb-3-secure temp auth authorization",
+        payload_json.as_str(),
+    ]
+    .join("\n\n");
+
+    if confirmation.message != expected_message {
+        return Err(VaultError::denied(
+            "wallet authorization message did not match vault payload",
+        ));
+    }
+
+    let signature = EthSignature::from_str(&confirmation.signature_hex).map_err(|e| {
+        VaultError::denied(format!("invalid wallet authorization signature: {e:?}"))
+    })?;
+    let recovered = signature
+        .recover_address_from_msg(confirmation.message.as_bytes())
+        .map_err(|e| {
+            VaultError::denied(format!(
+                "wallet authorization signature recovery failed: {e:?}"
+            ))
+        })?;
+    let recovered_hex = hex::encode(recovered);
+    if recovered_hex != wallet_address_hex {
+        return Err(VaultError::denied(
+            "wallet authorization signature did not recover to the reported wallet",
+        ));
+    }
+
+    Ok(wallet_address_hex)
+}
+
+pub async fn revoke_temp_auth(
+    storage: &VaultStorage,
+    public_key_hex: &str,
+) -> Result<TempAuthGrant, VaultError> {
+    let key = normalize_public_key_hex(public_key_hex)?;
+    let mut grant: TempAuthGrant = storage
+        .get_json(STORE_TEMP_AUTH_GRANTS, &key)
+        .await?
+        .ok_or_else(|| VaultError::not_found("temp auth grant not found"))?;
+    grant.revoked = true;
+    grant.last_used_at_ms = Date::now();
+    storage
+        .set_json(STORE_TEMP_AUTH_GRANTS, &key, &grant)
+        .await?;
+    Ok(grant)
+}
+
+pub async fn get_temp_auth_grant(
+    storage: &VaultStorage,
+    public_key_hex: &str,
+) -> Result<TempAuthGrant, VaultError> {
+    let key = normalize_public_key_hex(public_key_hex)?;
+    storage
+        .get_json(STORE_TEMP_AUTH_GRANTS, &key)
+        .await?
+        .ok_or_else(|| VaultError::not_found("temp auth grant not found"))
+}
+
+pub async fn require_temp_auth_permission(
+    storage: &VaultStorage,
+    config: &VaultConfig,
+    check: TempAuthPermissionCheck<'_>,
+) -> Result<TempAuthGrant, VaultError> {
+    let public_key_hex = normalize_public_key_hex(&check.proof.public_key_hex)?;
+    let mut grant: TempAuthGrant = storage
+        .get_json(STORE_TEMP_AUTH_GRANTS, &public_key_hex)
+        .await?
+        .ok_or_else(|| VaultError::denied("temp auth grant not found"))?;
+    if grant.revoked {
+        return Err(VaultError::denied("temp auth grant has been revoked"));
+    }
+    if grant.client_origin != check.client_origin {
+        return Err(VaultError::denied("temp auth grant origin mismatch"));
+    }
+    if grant.app_id != check.app_id || grant.manifest_hash != *check.manifest_hash {
+        return Err(VaultError::denied("temp auth grant app identity mismatch"));
+    }
+    let now = Date::now();
+    if now > grant.expires_at_ms {
+        return Err(VaultError::denied("temp auth grant expired"));
+    }
+    if !grant.permissions.contains(&check.permission) {
+        return Err(VaultError::denied(format!(
+            "temp auth grant lacks {:?}",
+            check.permission
+        )));
+    }
+    verify_request_signature(
+        config,
+        TempAuthSignatureCheck {
+            client_origin: check.client_origin,
+            request_id: check.request_id,
+            op: check.op,
+            app_id: check.app_id,
+            manifest_hash: check.manifest_hash,
+            public_key_hex: &public_key_hex,
+            proof: check.proof,
+            payload: check.payload,
+        },
+    )?;
+    grant.last_used_at_ms = now;
+    storage
+        .set_json(STORE_TEMP_AUTH_GRANTS, &public_key_hex, &grant)
+        .await?;
+    Ok(grant)
+}
+
+pub fn require_topic(grant: &TempAuthGrant, topic: &str) -> Result<(), VaultError> {
+    if grant
+        .allowed_topics
+        .iter()
+        .any(|allowed| allowed == "*" || allowed == topic)
+    {
+        return Ok(());
+    }
+    Err(VaultError::denied(format!(
+        "topic is not allowed for app {}",
+        grant.app_id
+    )))
+}
+
+fn verify_request_signature(
+    config: &VaultConfig,
+    check: TempAuthSignatureCheck<'_>,
+) -> Result<(), VaultError> {
+    let signed: TempAuthSignedRequest = serde_json::from_str(&check.proof.signed_request_json)
+        .map_err(|e| VaultError::denied(format!("invalid temp auth signed request json: {e:?}")))?;
+    if signed.protocol != "weeb3-tempauth-request-v1" {
+        return Err(VaultError::denied("wrong temp auth request protocol"));
+    }
+    if signed.vault_origin != config.vault_origin {
+        return Err(VaultError::denied(
+            "wrong vault origin in temp auth request",
+        ));
+    }
+    if signed.client_origin != check.client_origin {
+        return Err(VaultError::denied(
+            "wrong client origin in temp auth request",
+        ));
+    }
+    if signed.request_id != check.request_id
+        || signed.op != check.op
+        || signed.app_id != check.app_id
+        || signed.manifest_hash != *check.manifest_hash
+    {
+        return Err(VaultError::denied(
+            "temp auth signed envelope does not match request",
+        ));
+    }
+    let now = Date::now();
+    if signed.issued_at_ms > now + 10_000.0 {
+        return Err(VaultError::denied("temp auth request issued in the future"));
+    }
+    if now - signed.issued_at_ms > config.temp_auth_request_max_age_ms as f64 {
+        return Err(VaultError::denied("temp auth request signature is too old"));
+    }
+    if signed.payload_hash_hex != payload_hash_hex(check.payload)? {
+        return Err(VaultError::denied("temp auth payload hash mismatch"));
+    }
+    let key_vec = decode_ed25519_public_key(check.public_key_hex)?;
+    let key_arr: [u8; 32] = key_vec
+        .try_into()
+        .map_err(|_| VaultError::denied("bad public key length"))?;
+    let verifying_key = VerifyingKey::from_bytes(&key_arr)
+        .map_err(|e| VaultError::denied(format!("invalid temp auth public key: {e:?}")))?;
+    let sig_bytes = hex::decode(
+        check
+            .proof
+            .signature_hex
+            .strip_prefix("0x")
+            .unwrap_or(&check.proof.signature_hex),
+    )
+    .map_err(|e| VaultError::denied(format!("invalid temp auth signature hex: {e:?}")))?;
+    let signature = Signature::from_slice(&sig_bytes)
+        .map_err(|e| VaultError::denied(format!("invalid temp auth signature bytes: {e:?}")))?;
+    verifying_key
+        .verify(check.proof.signed_request_json.as_bytes(), &signature)
+        .map_err(|e| VaultError::denied(format!("temp auth signature verification failed: {e:?}")))
+}
+
+pub fn normalize_public_key_hex(value: &str) -> Result<String, VaultError> {
+    Ok(hex::encode(decode_ed25519_public_key(value)?))
+}
+fn decode_ed25519_public_key(value: &str) -> Result<Vec<u8>, VaultError> {
+    let cleaned = value.strip_prefix("0x").unwrap_or(value);
+    let decoded = hex::decode(cleaned)
+        .map_err(|e| VaultError::internal(format!("invalid temp auth public key hex: {e:?}")))?;
+    if decoded.len() != 32 {
+        return Err(VaultError::internal(format!(
+            "temp auth public key must be 32 bytes, got {}",
+            decoded.len()
+        )));
+    }
+    Ok(decoded)
+}

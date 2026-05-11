@@ -1,0 +1,49 @@
+//! Examples for code that has already moved into the weeb-3-secure origin.
+
+use weeb3_secure_vault::{VaultStorage, ops};
+
+pub async fn stamp_chunk_inside_vault(
+    vault_storage: &VaultStorage,
+    wallet_address_hex: &str,
+    chunk_address: Vec<u8>,
+) -> Result<(Vec<u8>, bool), String> {
+    let signed =
+        ops::stamp_chunk_from_vault_storage(vault_storage, wallet_address_hex, chunk_address)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    if signed.bucket_full {
+        return Ok((vec![], true));
+    }
+
+    let stamp_hex = signed.stamp_hex.unwrap_or_default();
+    let stamp = hex::decode(stamp_hex).map_err(|e| format!("bad stamp hex: {e:?}"))?;
+    Ok((stamp, false))
+}
+
+pub async fn feed_soc_with_stamp_inside_vault(
+    vault_storage: &VaultStorage,
+    wallet_address_hex: &str,
+    topic: String,
+    index_up: u64,
+    soc_wrapped_content: Vec<u8>,
+) -> Result<(), String> {
+    let signed = ops::create_feed_update_soc_with_stamp_from_vault_storage(
+        vault_storage,
+        wallet_address_hex,
+        topic,
+        index_up,
+        soc_wrapped_content,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if signed.bucket_full {
+        return Err("bucket full".to_string());
+    }
+
+    let _soc_chunk = hex::decode(signed.soc_chunk_hex).map_err(|e| format!("bad soc: {e:?}"))?;
+    let _stamp = hex::decode(signed.stamp_hex.unwrap_or_default())
+        .map_err(|e| format!("bad stamp: {e:?}"))?;
+    Ok(())
+}

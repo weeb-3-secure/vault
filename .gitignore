@@ -1,0 +1,32 @@
+# Rust / wasm build output
+/Cargo.lock
+/target/
+/pkg/
+/.wasm-pack/
+
+# wasm-pack package metadata generated under static/
+/static/.gitignore
+/static/package.json
+/static/README.md
+/static/LICENSE
+/static/*.d.ts
+/static/weeb3_secure_vault.js
+/static/weeb3_secure_vault_bg.wasm
+
+# Haxe / Neko generated output
+*.n
+*.hl
+/haxe_libraries/
+
+# JavaScript local output
+/node_modules/
+/dist/
+/coverage/
+
+# Local machine noise
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+!.env.example

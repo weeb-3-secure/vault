@@ -1,0 +1,372 @@
+use crate::chunk::{feed_update_id, make_soc_with_owner_key};
+use crate::errors::VaultError;
+use crate::storage::{VaultStorage, decode_hex_exact, public_address_from_private_key};
+use crate::types::{
+    BatchPurchaseCommitted, BatchPurchasePrepared, FeedUpdateSocWithStampResult,
+    PostageStampResult, PublicBatchState, VaultSecrets,
+};
+use alloy_primitives::keccak256;
+use alloy_signer::Signer;
+use alloy_signer_local::PrivateKeySigner;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use js_sys::Date;
+use std::convert::TryInto;
+
+struct StampReservation {
+    batch_id_hex: String,
+    chunk_address_hex: String,
+    bucket: u32,
+    index: u32,
+    bucket_full: bool,
+}
+
+pub async fn put_migrated_secrets(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    batch_id_hex: Option<String>,
+    batch_owner_key_hex: Option<String>,
+    batch_bucket_limit: Option<u32>,
+    feed_owner_key_hex: Option<String>,
+) -> Result<serde_json::Value, VaultError> {
+    let mut secrets: VaultSecrets = storage
+        .load_or_default_secrets_for_wallet(wallet_address_hex)
+        .await?;
+    if let Some(value) = batch_id_hex {
+        secrets.batch_id = decode_hex_exact("batch_id_hex", &value, 32)?;
+    }
+    if let Some(value) = batch_owner_key_hex {
+        secrets.batch_owner_key = decode_hex_exact("batch_owner_key_hex", &value, 32)?;
+    }
+    if let Some(value) = batch_bucket_limit {
+        secrets.batch_bucket_limit = value;
+    }
+    if let Some(value) = feed_owner_key_hex {
+        secrets.feed_owner_key = decode_hex_exact("feed_owner_key_hex", &value, 32)?;
+    }
+    secrets.batch_last_validity_check_ms = Some(Date::now());
+    storage
+        .save_secrets_for_wallet(wallet_address_hex, &secrets)
+        .await?;
+    Ok(serde_json::json!({
+        "migrated": true,
+        "publicState": storage.public_batch_state_for_wallet(wallet_address_hex).await?
+    }))
+}
+
+pub async fn check_batch_state(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+) -> Result<serde_json::Value, VaultError> {
+    let mut secrets = storage
+        .load_or_default_secrets_for_wallet(wallet_address_hex)
+        .await?;
+    secrets.batch_last_validity_check_ms = Some(Date::now());
+    storage
+        .save_secrets_for_wallet(wallet_address_hex, &secrets)
+        .await?;
+    let state: PublicBatchState = storage
+        .public_batch_state_for_wallet(wallet_address_hex)
+        .await?;
+    serde_json::to_value(state)
+        .map_err(|e| VaultError::internal(format!("batch state encode failed: {e:?}")))
+}
+
+pub async fn prepare_batch_purchase(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    depth: u8,
+    validity_days: u64,
+) -> Result<serde_json::Value, VaultError> {
+    if depth < 17 {
+        return Err(VaultError::internal(
+            "depth should be at least 17 for a useful Swarm batch",
+        ));
+    }
+    let before = storage
+        .public_batch_state_for_wallet(wallet_address_hex)
+        .await?;
+    let key = storage
+        .ensure_batch_owner_key_for_wallet(wallet_address_hex)
+        .await?;
+    let owner = public_address_from_private_key(&key)?;
+    let result = BatchPurchasePrepared {
+        batch_owner_address_hex: owner,
+        has_existing_batch_owner: before.has_batch_owner,
+        depth,
+        validity_days,
+    };
+    serde_json::to_value(result)
+        .map_err(|e| VaultError::internal(format!("prepare batch result encode failed: {e:?}")))
+}
+
+pub async fn commit_batch_purchase(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    batch_id_hex: String,
+    batch_bucket_limit: u32,
+    batch_depth: Option<u8>,
+    batch_valid_until_ms: Option<f64>,
+) -> Result<serde_json::Value, VaultError> {
+    let mut secrets = storage
+        .load_or_default_secrets_for_wallet(wallet_address_hex)
+        .await?;
+    if secrets.batch_owner_key.len() != 32 {
+        return Err(VaultError::denied(
+            "cannot commit a batch before prepareBatchPurchase creates a vault-owned batch owner key",
+        ));
+    }
+    secrets.batch_id = decode_hex_exact("batch_id_hex", &batch_id_hex, 32)?;
+    secrets.batch_bucket_limit = batch_bucket_limit;
+    secrets.batch_depth = batch_depth;
+    secrets.batch_valid_until_ms = batch_valid_until_ms;
+    secrets.batch_purchased_at_ms = Some(Date::now());
+    secrets.batch_last_validity_check_ms = Some(Date::now());
+    storage
+        .save_secrets_for_wallet(wallet_address_hex, &secrets)
+        .await?;
+
+    let result = BatchPurchaseCommitted {
+        batch_id_hex: hex::encode(&secrets.batch_id),
+        batch_bucket_limit,
+        batch_valid_until_ms,
+        public_state: storage
+            .public_batch_state_for_wallet(wallet_address_hex)
+            .await?,
+    };
+    serde_json::to_value(result)
+        .map_err(|e| VaultError::internal(format!("commit batch result encode failed: {e:?}")))
+}
+
+pub async fn ensure_feed_owner(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+) -> Result<serde_json::Value, VaultError> {
+    let key = storage
+        .ensure_feed_owner_key_for_wallet(wallet_address_hex)
+        .await?;
+    let owner = public_address_from_private_key(&key)?;
+    Ok(serde_json::json!({ "hasFeedOwner": true, "feedOwnerAddressHex": owner }))
+}
+
+pub async fn load_feed_owner(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+) -> Result<serde_json::Value, VaultError> {
+    let state = storage
+        .public_batch_state_for_wallet(wallet_address_hex)
+        .await?;
+    Ok(serde_json::json!({
+        "hasFeedOwner": state.has_feed_owner,
+        "feedOwnerAddressHex": state.feed_owner_address_hex,
+    }))
+}
+
+pub async fn stamp_chunk(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    chunk_address_hex: String,
+) -> Result<serde_json::Value, VaultError> {
+    serde_json::to_value(stamp_chunk_hex(storage, wallet_address_hex, chunk_address_hex).await?)
+        .map_err(|e| VaultError::internal(format!("postage result encode failed: {e:?}")))
+}
+
+pub async fn stamp_chunk_from_vault_storage(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    chunk_address: Vec<u8>,
+) -> Result<PostageStampResult, VaultError> {
+    if chunk_address.len() != 32 {
+        return Err(VaultError::internal(format!(
+            "chunk_address must be 32 bytes, got {}",
+            chunk_address.len()
+        )));
+    }
+    stamp_chunk_hex(storage, wallet_address_hex, hex::encode(chunk_address)).await
+}
+
+async fn stamp_chunk_hex(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    chunk_address_hex: String,
+) -> Result<PostageStampResult, VaultError> {
+    let chunk_address = decode_hex_exact("chunk_address_hex", &chunk_address_hex, 32)?;
+    let secrets = load_batch_secrets(storage, wallet_address_hex).await?;
+    let reservation =
+        reserve_stamp_index(storage, wallet_address_hex, &secrets, &chunk_address).await?;
+    if reservation.bucket_full {
+        return Ok(PostageStampResult {
+            bucket_full: true,
+            stamp_hex: None,
+            batch_id_hex: reservation.batch_id_hex,
+            chunk_address_hex: reservation.chunk_address_hex,
+            bucket: reservation.bucket,
+            index: reservation.index,
+            timestamp_ns: "0".to_string(),
+        });
+    }
+
+    let index_bytes = [
+        reservation.bucket.to_be_bytes(),
+        reservation.index.to_be_bytes(),
+    ]
+    .concat();
+    let timestamp: u64 = (Date::now() as u64) * 1_000_000;
+    let timestamp_bytes = timestamp.to_be_bytes().to_vec();
+    let digest = keccak256(
+        [
+            chunk_address.clone(),
+            secrets.batch_id.clone(),
+            index_bytes.clone(),
+            timestamp_bytes.clone(),
+        ]
+        .concat(),
+    );
+
+    let signer = PrivateKeySigner::from_slice(&secrets.batch_owner_key)
+        .map_err(|e| VaultError::internal(format!("invalid batch owner key: {e:?}")))?;
+    let signature = signer
+        .sign_message(digest.as_slice())
+        .await
+        .map_err(|e| VaultError::internal(format!("postage stamp signing failed: {e:?}")))?
+        .as_bytes()
+        .to_vec();
+    if signature.len() != 65 {
+        return Err(VaultError::internal(format!(
+            "postage signature should be 65 bytes, got {}",
+            signature.len()
+        )));
+    }
+
+    let stamp = [
+        secrets.batch_id.clone(),
+        index_bytes,
+        timestamp_bytes,
+        signature,
+    ]
+    .concat();
+    Ok(PostageStampResult {
+        bucket_full: false,
+        stamp_hex: Some(hex::encode(stamp)),
+        batch_id_hex: reservation.batch_id_hex,
+        chunk_address_hex: hex::encode(chunk_address),
+        bucket: reservation.bucket,
+        index: reservation.index,
+        timestamp_ns: timestamp.to_string(),
+    })
+}
+
+pub async fn create_feed_update_soc_with_stamp(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    topic: String,
+    feed_index: u64,
+    wrapped_content_b64: String,
+) -> Result<serde_json::Value, VaultError> {
+    let wrapped_content = decode_b64("wrapped_content_b64", &wrapped_content_b64)?;
+    serde_json::to_value(
+        create_feed_update_soc_with_stamp_from_vault_storage(
+            storage,
+            wallet_address_hex,
+            topic,
+            feed_index,
+            wrapped_content,
+        )
+        .await?,
+    )
+    .map_err(|e| VaultError::internal(format!("feed SOC-with-stamp result encode failed: {e:?}")))
+}
+
+pub async fn create_feed_update_soc_with_stamp_from_vault_storage(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    topic: String,
+    feed_index: u64,
+    wrapped_content: Vec<u8>,
+) -> Result<FeedUpdateSocWithStampResult, VaultError> {
+    let (id_bytes, topic_hex) = feed_update_id(&topic, feed_index)?;
+    let feed_owner_key = storage
+        .ensure_feed_owner_key_for_wallet(wallet_address_hex)
+        .await?;
+    let soc = make_soc_with_owner_key(&wrapped_content, &feed_owner_key, &id_bytes).await?;
+    let stamp = stamp_chunk_hex(storage, wallet_address_hex, hex::encode(&soc.soc_address)).await?;
+
+    Ok(FeedUpdateSocWithStampResult {
+        soc_chunk_hex: hex::encode(soc.soc_chunk),
+        soc_address_hex: hex::encode(soc.soc_address),
+        feed_owner_address_hex: hex::encode(soc.owner_address),
+        topic_hex,
+        feed_index,
+        id_hex: hex::encode(soc.id_bytes),
+        wrapped_address_hex: hex::encode(soc.wrapped_address),
+        stamp_hex: stamp.stamp_hex,
+        bucket_full: stamp.bucket_full,
+        bucket: stamp.bucket,
+        stamp_index: stamp.index,
+        batch_id_hex: stamp.batch_id_hex,
+        timestamp_ns: stamp.timestamp_ns,
+    })
+}
+
+fn decode_b64(label: &str, value: &str) -> Result<Vec<u8>, VaultError> {
+    B64.decode(value.as_bytes())
+        .map_err(|e| VaultError::internal(format!("invalid {label}: {e:?}")))
+}
+
+async fn load_batch_secrets(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+) -> Result<VaultSecrets, VaultError> {
+    let secrets = storage
+        .load_or_default_secrets_for_wallet(wallet_address_hex)
+        .await?;
+    if secrets.batch_owner_key.len() != 32 {
+        return Err(VaultError::denied(
+            "vault has no batch owner key; call prepareBatchPurchase or migrate a batch first",
+        ));
+    }
+    if secrets.batch_id.len() != 32 {
+        return Err(VaultError::denied(
+            "vault has no batch id; commit the purchased batch first",
+        ));
+    }
+    if secrets.batch_bucket_limit == 0 {
+        return Err(VaultError::denied(
+            "vault batch bucket limit is zero; commit or migrate a valid batch first",
+        ));
+    }
+    Ok(secrets)
+}
+
+async fn reserve_stamp_index(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+    secrets: &VaultSecrets,
+    chunk_address: &[u8],
+) -> Result<StampReservation, VaultError> {
+    let bucket = bucket_from_chunk_address(chunk_address)?;
+    let batch_id_hex = hex::encode(&secrets.batch_id);
+    let index = storage
+        .bump_bucket_for_wallet(wallet_address_hex, &batch_id_hex, bucket)
+        .await?;
+    Ok(StampReservation {
+        bucket_full: index >= secrets.batch_bucket_limit,
+        batch_id_hex,
+        chunk_address_hex: hex::encode(chunk_address),
+        bucket,
+        index,
+    })
+}
+
+fn bucket_from_chunk_address(chunk_address: &[u8]) -> Result<u32, VaultError> {
+    if chunk_address.len() != 32 {
+        return Err(VaultError::internal(format!(
+            "chunk address must be 32 bytes, got {}",
+            chunk_address.len()
+        )));
+    }
+    let first_four: [u8; 4] = chunk_address[..4]
+        .try_into()
+        .map_err(|_| VaultError::internal("chunk address shorter than four bytes"))?;
+    Ok(u32::from_be_bytes(first_four) >> (32 - 16))
+}
