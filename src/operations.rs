@@ -1,10 +1,10 @@
-use crate::chunk::{feed_update_id, make_soc_with_owner_key};
-use crate::errors::VaultError;
-use crate::storage::{VaultStorage, decode_hex_exact, public_address_from_private_key};
-use crate::types::{
+use crate::database::{VaultStorage, decode_hex_exact, public_address_from_private_key};
+use crate::failures::VaultError;
+use crate::schema::{
     BatchPurchaseCommitted, BatchPurchasePrepared, FeedUpdateSocWithStampResult,
     PostageStampResult, PublicBatchState, VaultSecrets,
 };
+use crate::swarm_chunk::{feed_update_id, make_soc_with_owner_key};
 use alloy_primitives::keccak256;
 use alloy_signer::Signer;
 use alloy_signer_local::PrivateKeySigner;
@@ -171,7 +171,7 @@ pub async fn stamp_chunk(
         .map_err(|e| VaultError::internal(format!("postage result encode failed: {e:?}")))
 }
 
-pub async fn stamp_chunk_from_vault_storage(
+pub async fn stamp_chunk_from_database(
     storage: &VaultStorage,
     wallet_address_hex: &str,
     chunk_address: Vec<u8>,
@@ -265,7 +265,7 @@ pub async fn create_feed_update_soc_with_stamp(
 ) -> Result<serde_json::Value, VaultError> {
     let wrapped_content = decode_b64("wrapped_content_b64", &wrapped_content_b64)?;
     serde_json::to_value(
-        create_feed_update_soc_with_stamp_from_vault_storage(
+        create_feed_update_soc_with_stamp_from_database(
             storage,
             wallet_address_hex,
             topic,
@@ -277,7 +277,7 @@ pub async fn create_feed_update_soc_with_stamp(
     .map_err(|e| VaultError::internal(format!("feed SOC-with-stamp result encode failed: {e:?}")))
 }
 
-pub async fn create_feed_update_soc_with_stamp_from_vault_storage(
+pub async fn create_feed_update_soc_with_stamp_from_database(
     storage: &VaultStorage,
     wallet_address_hex: &str,
     topic: String,
@@ -346,11 +346,16 @@ async fn reserve_stamp_index(
 ) -> Result<StampReservation, VaultError> {
     let bucket = bucket_from_chunk_address(chunk_address)?;
     let batch_id_hex = hex::encode(&secrets.batch_id);
-    let index = storage
-        .bump_bucket_for_wallet(wallet_address_hex, &batch_id_hex, bucket)
+    let (index, bucket_full) = storage
+        .reserve_bucket_for_wallet(
+            wallet_address_hex,
+            &batch_id_hex,
+            bucket,
+            secrets.batch_bucket_limit,
+        )
         .await?;
     Ok(StampReservation {
-        bucket_full: index >= secrets.batch_bucket_limit,
+        bucket_full,
         batch_id_hex,
         chunk_address_hex: hex::encode(chunk_address),
         bucket,

@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust targets and components
+        run: |
+          rustup target add wasm32-unknown-unknown
+          rustup component add rustfmt clippy
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
+
+      - name: Install Haxe and Neko
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y haxe neko
+          haxe --version
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Check Rust formatting
+        run: cargo fmt --check
+
+      - name: Check Haxe helper
+        run: |
+          mkdir -p target
+          haxe -main Enter -neko target/haxe-check.n
+
+      - name: Check JavaScript examples
+        run: node --check examples/tempauth_full_flow.js
+
+      - name: Clippy
+        env:
+          RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
+        run: cargo clippy --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Build wasm target
+        env:
+          RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
+        run: cargo build --target wasm32-unknown-unknown --verbose
+
+      - name: Build browser package
+        env:
+          RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
+        run: wasm-pack build --target web --out-dir static --out-name weeb3_secure_vault
+
+      - name: Check service assets
+        run: |
+          set -euo pipefail
+          test -f static/index.html
+          test -f static/weeb3_secure_vault.js
+          test -f static/weeb3_secure_vault_bg.wasm

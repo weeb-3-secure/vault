@@ -1,13 +1,15 @@
 //! Transitional Rust/WASM helpers for current weeb-3 call sites.
 //!
-//! The imported JS functions are module exports from `tempauth_full_flow.js`.
-//! Keep that module in the official shell graph; do not attach these capabilities
-//! to `window` or a dApp bridge.
+//! The imported JS functions are narrow exports from an official shell module.
+//! In this repo, `tempauth_full_flow.js` shows that module shape: it imports
+//! `Weeb3SecureVaultClient`, keeps the client private, and exposes only upload
+//! and feed operations needed by weeb-3. Do not attach these capabilities to
+//! `window` or a dApp bridge.
 
 use js_sys::{Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen(module = "/weeb3_secure_bridge.js")]
+#[wasm_bindgen(module = "./tempauth_full_flow.js")]
 extern "C" {
     #[wasm_bindgen(catch, js_name = secureStampChunk)]
     async fn js_secure_stamp_chunk(chunk_address_hex: String) -> Result<JsValue, JsValue>;

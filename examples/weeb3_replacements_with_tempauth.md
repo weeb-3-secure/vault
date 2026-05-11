@@ -1,6 +1,6 @@
 # weeb-3 integration points
 
-`weeb-3-secure` is used by `weeb-3` through `static/weeb3_secure_client.js`. The only wasm-bindgen entry point in the vault page is `start_weeb3_secure_vault()`. Operations such as `stampChunk` are MessagePort RPC requests, not direct wasm exports.
+`weeb-3-secure` is used by `weeb-3` through the generated Rust/WASM `Weeb3SecureVaultClient`. The vault page starts with `startWeeb3SecureVaultFromPage()`, and shell code imports `Weeb3SecureVaultClient` from `weeb3_secure_vault.js`. Operations such as `stampChunk` are client methods that send MessagePort RPC requests; they are not raw signing exports.
 
 ## Shell setup
 
@@ -22,11 +22,11 @@ const secure = await createWeeb3SecureBridge({
 installWeeb3SecureBridge(secure);
 ```
 
-Do not expose `secure`, `secure.vault`, or the temp-auth worker to service-worker-routed dApp code.
+Do not expose `secure`, `secure.vault`, or the memory-only temp-auth signer to service-worker-routed dApp code.
 
 The wallet that authorizes temp-auth is the wallet namespace. If wallet `X` authorizes the bridge, all batch/feed keys and bucket counters used through that bridge belong to wallet `X` only.
 
-If `weeb-3` Rust/WASM imports JS functions, use the shape in `examples/weeb3_rust_wasm_imports.rs`. Those imports call module exports from the official shell bridge; they are still not direct exports from `weeb-3-secure` WASM.
+If `weeb-3` Rust/WASM imports JS functions, use the shape in `examples/browser_imports.rs`. Those imports call narrow module exports from the official shell bridge; they are still not direct raw signer exports from `weeb-3-secure` WASM.
 
 ## Batch purchase
 

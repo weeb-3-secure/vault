@@ -1,4 +1,4 @@
-use crate::errors::VaultError;
+use crate::failures::VaultError;
 use alloy_primitives::keccak256;
 use alloy_signer::Signer;
 use alloy_signer_local::PrivateKeySigner;

@@ -1,16 +1,18 @@
-use crate::errors::{VaultError, js_err};
-use crate::storage::{VaultStorage, normalize_wallet_address_hex};
-use crate::types::{
+use crate::database::{VaultStorage, normalize_wallet_address_hex};
+use crate::failures::{VaultError, js_err};
+use crate::schema::{
     STORE_TEMP_AUTH_GRANTS, TempAuthGrant, TempAuthGrantInput, TempAuthProof,
     TempAuthSignedRequest, VaultConfig, VaultPermission, WalletTempAuthConfirmation,
 };
 use alloy_primitives::Signature as EthSignature;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use js_sys::Date;
+use js_sys::{Array, Date, Function, Object, Promise, Reflect};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
+use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
 use zeroize::Zeroize;
 
 pub struct TempAuthPermissionCheck<'a> {
@@ -35,21 +37,12 @@ struct TempAuthSignatureCheck<'a> {
     payload: &'a Value,
 }
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(catch, js_namespace = ["window", "__weeb3SecureWallet"], js_name = authorizeTempAuth)]
-    async fn js_authorize_temp_auth(payload: JsValue) -> Result<JsValue, JsValue>;
-}
-
-#[wasm_bindgen]
-pub struct TempAuthSigner {
+pub(crate) struct TempAuthSigner {
     key: Option<SigningKey>,
 }
 
-#[wasm_bindgen]
 impl TempAuthSigner {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Result<TempAuthSigner, JsValue> {
+    pub(crate) fn new() -> Result<TempAuthSigner, JsValue> {
         let mut seed = [0u8; 32];
         getrandom::fill(&mut seed)
             .map_err(|e| JsValue::from_str(&format!("temp auth random failed: {e:?}")))?;
@@ -57,22 +50,19 @@ impl TempAuthSigner {
         seed.zeroize();
         Ok(Self { key: Some(key) })
     }
-    #[wasm_bindgen(js_name = publicKeyHex)]
-    pub fn public_key_hex(&self) -> Result<String, JsValue> {
+    pub(crate) fn public_key_hex(&self) -> Result<String, JsValue> {
         let Some(key) = &self.key else {
             return Err(JsValue::from_str("temp auth key has been forgotten"));
         };
         Ok(hex::encode(key.verifying_key().to_bytes()))
     }
-    #[wasm_bindgen(js_name = signUtf8)]
-    pub fn sign_utf8(&self, message: String) -> Result<String, JsValue> {
+    pub(crate) fn sign_utf8(&self, message: String) -> Result<String, JsValue> {
         let Some(key) = &self.key else {
             return Err(JsValue::from_str("temp auth key has been forgotten"));
         };
         Ok(hex::encode(key.sign(message.as_bytes()).to_bytes()))
     }
-    #[wasm_bindgen(js_name = forget)]
-    pub fn forget(&mut self) {
+    pub(crate) fn forget(&mut self) {
         self.key = None;
     }
 }
@@ -81,7 +71,7 @@ pub fn payload_hash_hex(payload: &Value) -> Result<String, VaultError> {
     Ok(hex::encode(Sha256::digest(stable_json(payload).as_bytes())))
 }
 
-fn stable_json(value: &Value) -> String {
+pub(crate) fn stable_json(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(v) => {
@@ -156,13 +146,7 @@ pub async fn authorize_temp_auth(
         "expiresAtMs": expires_at_ms,
     });
     let confirmation: WalletTempAuthConfirmation = if config.require_confirm_for_temp_auth {
-        let payload_js = serde_wasm_bindgen::to_value(&authorization_payload).map_err(|e| {
-            VaultError::internal(format!("wallet authorization payload encode failed: {e}"))
-        })?;
-        let result = js_authorize_temp_auth(payload_js).await.map_err(js_err)?;
-        serde_wasm_bindgen::from_value(result).map_err(|e| {
-            VaultError::internal(format!("wallet authorization result decode failed: {e}"))
-        })?
+        authorize_with_eip1193_wallet(&authorization_payload).await?
     } else {
         WalletTempAuthConfirmation {
             wallet_address_hex: "0000000000000000000000000000000000000000".to_string(),
@@ -196,6 +180,62 @@ pub async fn authorize_temp_auth(
         .set_json(STORE_TEMP_AUTH_GRANTS, &public_key_hex, &grant)
         .await?;
     Ok(grant)
+}
+
+async fn authorize_with_eip1193_wallet(
+    authorization_payload: &Value,
+) -> Result<WalletTempAuthConfirmation, VaultError> {
+    let accounts = ethereum_request("eth_requestAccounts", None)
+        .await
+        .map_err(js_err)?;
+    let account_values = Array::from(&accounts);
+    let wallet_address_hex = account_values
+        .get(0)
+        .as_string()
+        .ok_or_else(|| VaultError::denied("wallet returned no account"))?;
+    let message = [
+        "weeb-3-secure temp auth authorization",
+        stable_json(authorization_payload).as_str(),
+    ]
+    .join("\n\n");
+    let params = Array::new();
+    params.push(&JsValue::from_str(&message));
+    params.push(&JsValue::from_str(&wallet_address_hex));
+    let signature = ethereum_request("personal_sign", Some(params.into()))
+        .await
+        .map_err(js_err)?;
+    let signature_hex = signature
+        .as_string()
+        .ok_or_else(|| VaultError::denied("wallet returned no signature"))?;
+    Ok(WalletTempAuthConfirmation {
+        wallet_address_hex,
+        signature_hex,
+        message,
+    })
+}
+
+async fn ethereum_request(method: &str, params: Option<JsValue>) -> Result<JsValue, JsValue> {
+    let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
+    let ethereum = Reflect::get(window.as_ref(), &JsValue::from_str("ethereum"))?;
+    if ethereum.is_null() || ethereum.is_undefined() {
+        return Err(JsValue::from_str(
+            "No EIP-1193 wallet provider found for temp-auth confirmation",
+        ));
+    }
+    let request = Reflect::get(&ethereum, &JsValue::from_str("request"))?.dyn_into::<Function>()?;
+    let args = Object::new();
+    Reflect::set(
+        args.as_ref(),
+        &JsValue::from_str("method"),
+        &JsValue::from_str(method),
+    )?;
+    if let Some(params) = params {
+        Reflect::set(args.as_ref(), &JsValue::from_str("params"), &params)?;
+    }
+    let promise = request
+        .call1(&ethereum, args.as_ref())?
+        .dyn_into::<Promise>()?;
+    JsFuture::from(promise).await
 }
 
 fn verify_wallet_confirmation(

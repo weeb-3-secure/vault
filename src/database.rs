@@ -1,5 +1,5 @@
-use crate::errors::{VaultError, js_err};
-use crate::types::{
+use crate::failures::{VaultError, js_err};
+use crate::schema::{
     BatchValidityStatus, DEFAULT_DB_NAME, PublicBatchState, STORE_COUNTERS, STORE_SECRETS,
     STORE_TEMP_AUTH_GRANTS, VaultSecrets,
 };
@@ -99,12 +99,13 @@ impl VaultStorage {
             .unwrap_or_default())
     }
 
-    pub async fn bump_bucket_for_wallet(
+    pub async fn reserve_bucket_for_wallet(
         &self,
         wallet_address_hex: &str,
         batch_id_hex: &str,
         bucket: u32,
-    ) -> Result<u32, VaultError> {
+        bucket_limit: u32,
+    ) -> Result<(u32, bool), VaultError> {
         let wallet = normalize_wallet_address_hex(wallet_address_hex)?;
         let cleaned = batch_id_hex.strip_prefix("0x").unwrap_or(batch_id_hex);
         let key = format!("stamp:{wallet}:{cleaned}:{bucket}");
@@ -118,10 +119,14 @@ impl VaultStorage {
         let current_req = store.get(key.clone()).serde().map_err(js_err)?;
         let current: Option<u32> = current_req.await.map_err(js_err)?;
         let index = current.unwrap_or(0);
+        if index >= bucket_limit {
+            tx.commit().await.map_err(js_err)?;
+            return Ok((index, true));
+        }
         let next = index.saturating_add(1);
         store.put(&next).with_key(key).serde().map_err(js_err)?;
         tx.commit().await.map_err(js_err)?;
-        Ok(index)
+        Ok((index, false))
     }
 
     pub async fn ensure_batch_owner_key_for_wallet(

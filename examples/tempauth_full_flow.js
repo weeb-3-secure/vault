@@ -1,17 +1,12 @@
-import {
-  Weeb3SecureVaultClient,
-  createTempAuthWorker,
-  officialShellPermissions,
-} from "../static/weeb3_secure_client.js";
+import init, { Weeb3SecureVaultClient } from "../static/weeb3_secure_vault.js";
 
 let activeBridge = null;
 
 export async function createWeeb3SecureBridge({
   purchaseBatchForOwner,
   pushChunk,
-  vaultUrl = "https://weeb-3-secure.github.io/vault.html",
+  vaultUrl = "https://weeb-3-secure.github.io/vault/",
   targetOrigin = new URL(vaultUrl).origin,
-  tempAuthWorkerUrl = "../static/weeb3_tempauth_worker.js",
   clientName = "official-weeb-3-shell",
   shellBuildId = "weeb-3-main-2026-05-09",
   appId = "official-weeb-3-shell",
@@ -26,20 +21,18 @@ export async function createWeeb3SecureBridge({
     throw new TypeError("pushChunk must be the existing weeb-3 chunk push function");
   }
 
-  const tempAuth = createTempAuthWorker(tempAuthWorkerUrl);
+  await init();
   const vault = await Weeb3SecureVaultClient.connect({
     vaultUrl,
     targetOrigin,
     clientName,
     shellBuildId,
     shellInstanceNonce: crypto.randomUUID(),
-    tempAuthProvider: tempAuth,
   });
 
   await vault.authorizeTempAuth({
     appId,
     manifestHash,
-    permissions: officialShellPermissions(),
     allowedTopics,
     ttlMs,
   });
@@ -48,10 +41,8 @@ export async function createWeeb3SecureBridge({
     vault,
 
     async close() {
-      const publicKeyHex = await tempAuth.publicKeyHex();
-      await vault.revokeTempAuth(publicKeyHex);
-      await tempAuth.forget();
-      tempAuth.terminate();
+      await vault.revokeTempAuth();
+      vault.forgetTempAuth();
     },
 
     async getSecureState() {

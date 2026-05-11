@@ -1,8 +1,8 @@
 use crate::VaultApp;
-use crate::auth;
-use crate::errors::{VaultError, VaultErrorKind};
-use crate::ops;
-use crate::types::{
+use crate::authorization;
+use crate::failures::{VaultError, VaultErrorKind};
+use crate::operations;
+use crate::schema::{
     SessionContext, TempAuthGrant, TempAuthProof, VaultPermission, VaultRequest, VaultResponse,
 };
 use serde_json::{Value, json};
@@ -35,10 +35,10 @@ async fn require_auth(
     ensure_official_shell(session)?;
     let public_key_hex = check.proof.public_key_hex.clone();
     let request_id = check.request_id.to_string();
-    let grant = auth::require_temp_auth_permission(
+    let grant = authorization::require_temp_auth_permission(
         &app.storage,
         &app.config,
-        auth::TempAuthPermissionCheck {
+        authorization::TempAuthPermissionCheck {
             client_origin: &session.client_origin,
             request_id: check.request_id,
             op: check.op,
@@ -61,7 +61,7 @@ async fn dispatch_result(
 ) -> Result<Value, VaultError> {
     match request {
         VaultRequest::Ping { .. } => {
-            Ok(json!({ "pong": true, "protocol": crate::types::VAULT_PROTOCOL_VERSION }))
+            Ok(json!({ "pong": true, "protocol": crate::schema::VAULT_PROTOCOL_VERSION }))
         }
 
         VaultRequest::AuthorizeTempAuth { grant, .. } => {
@@ -78,23 +78,27 @@ async fn dispatch_result(
                     "untrusted shell build id: {build_id}"
                 )));
             }
-            let grant =
-                auth::authorize_temp_auth(&app.storage, &app.config, &session.client_origin, grant)
-                    .await?;
+            let grant = authorization::authorize_temp_auth(
+                &app.storage,
+                &app.config,
+                &session.client_origin,
+                grant,
+            )
+            .await?;
             serde_json::to_value(grant)
                 .map_err(|e| VaultError::internal(format!("temp auth grant encode failed: {e:?}")))
         }
 
         VaultRequest::RevokeTempAuth { public_key_hex, .. } => {
             ensure_official_shell(session)?;
-            let grant = auth::revoke_temp_auth(&app.storage, &public_key_hex).await?;
+            let grant = authorization::revoke_temp_auth(&app.storage, &public_key_hex).await?;
             serde_json::to_value(grant)
                 .map_err(|e| VaultError::internal(format!("temp auth revoke encode failed: {e:?}")))
         }
 
         VaultRequest::GetTempAuthGrant { public_key_hex, .. } => {
             ensure_official_shell(session)?;
-            let grant = auth::get_temp_auth_grant(&app.storage, &public_key_hex).await?;
+            let grant = authorization::get_temp_auth_grant(&app.storage, &public_key_hex).await?;
             serde_json::to_value(grant)
                 .map_err(|e| VaultError::internal(format!("temp auth grant encode failed: {e:?}")))
         }
@@ -125,7 +129,7 @@ async fn dispatch_result(
                 },
             )
             .await?;
-            ops::check_batch_state(&app.storage, &grant.wallet_address_hex).await
+            operations::check_batch_state(&app.storage, &grant.wallet_address_hex).await
         }
 
         VaultRequest::PrepareBatchPurchase {
@@ -151,7 +155,7 @@ async fn dispatch_result(
                 },
             )
             .await?;
-            ops::prepare_batch_purchase(
+            operations::prepare_batch_purchase(
                 &app.storage,
                 &grant.wallet_address_hex,
                 depth,
@@ -190,7 +194,7 @@ async fn dispatch_result(
                 },
             )
             .await?;
-            ops::commit_batch_purchase(
+            operations::commit_batch_purchase(
                 &app.storage,
                 &grant.wallet_address_hex,
                 batch_id_hex,
@@ -222,7 +226,7 @@ async fn dispatch_result(
                 },
             )
             .await?;
-            ops::ensure_feed_owner(&app.storage, &grant.wallet_address_hex).await
+            operations::ensure_feed_owner(&app.storage, &grant.wallet_address_hex).await
         }
 
         VaultRequest::LoadFeedOwner {
@@ -246,7 +250,7 @@ async fn dispatch_result(
                 },
             )
             .await?;
-            ops::load_feed_owner(&app.storage, &grant.wallet_address_hex).await
+            operations::load_feed_owner(&app.storage, &grant.wallet_address_hex).await
         }
 
         VaultRequest::StampChunk {
@@ -271,7 +275,8 @@ async fn dispatch_result(
                 },
             )
             .await?;
-            ops::stamp_chunk(&app.storage, &grant.wallet_address_hex, chunk_address_hex).await
+            operations::stamp_chunk(&app.storage, &grant.wallet_address_hex, chunk_address_hex)
+                .await
         }
 
         VaultRequest::CreateFeedUpdateSocWithStamp {
@@ -303,8 +308,8 @@ async fn dispatch_result(
                     "createFeedUpdateSocWithStamp also requires stampChunk permission",
                 ));
             }
-            auth::require_topic(&grant, &topic)?;
-            ops::create_feed_update_soc_with_stamp(
+            authorization::require_topic(&grant, &topic)?;
+            operations::create_feed_update_soc_with_stamp(
                 &app.storage,
                 &grant.wallet_address_hex,
                 topic,
@@ -345,13 +350,13 @@ async fn dispatch_result(
             )
             .await?;
             if app.config.require_confirm_for_migration
-                && !crate::dom::confirm(
+                && !crate::document::confirm(
                     "Move existing weeb-3 private batch/feed keys into weeb-3-secure? The vault will store them and the old origin should delete them after success.",
                 )
             {
                 return Err(VaultError::denied("migration was cancelled"));
             }
-            ops::put_migrated_secrets(
+            operations::put_migrated_secrets(
                 &app.storage,
                 &grant.wallet_address_hex,
                 batch_id_hex,

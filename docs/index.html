@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>weeb-3 secure vault</title>
+  <style>
+    body { font: 15px system-ui, sans-serif; max-width: 760px; margin: 32px auto; padding: 0 20px; }
+    code { background: #f3f3f3; padding: 2px 4px; border-radius: 4px; }
+    #vault-status { padding: 12px; border: 1px solid #ddd; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <h1>weeb-3 secure vault</h1>
+  <p>This origin stores private weeb-3 batch/feed keys. It exposes only temp-auth gated operations.</p>
+  <p>Wallet confirmation authorizes a memory-only temp-auth public key from the official weeb-3 shell.</p>
+  <p id="vault-status">Starting vault...</p>
+
+  <script type="module">
+    import init, { startWeeb3SecureVaultFromPage } from "./weeb3_secure_vault.js";
+    await init();
+    await startWeeb3SecureVaultFromPage();
+  </script>
+</body>
+</html>

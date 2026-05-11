@@ -7,16 +7,29 @@ import sys.io.Process;
 
 class Code_One {
   static var DOC_SERVICE_ASSETS:Array<String> = [
-    'vault.html',
-    'weeb3_secure_client.js',
-    'weeb3_tempauth_worker.js',
+    'index.html',
     'weeb3_secure_vault.js',
     'weeb3_secure_vault_bg.wasm'
   ];
 
   static var NON_SERVICE_DOC_ARTIFACTS:Array<String> = [
     '.gitignore',
+    'vault.html',
+    'weeb3_secure_client.js',
+    'weeb3_tempauth_worker.js',
     'package.json',
+    'LICENSE',
+    'weeb3_secure_vault.d.ts',
+    'weeb3_secure_vault_bg.wasm.d.ts'
+  ];
+
+  static var NON_SERVICE_STATIC_ARTIFACTS:Array<String> = [
+    '.gitignore',
+    'vault.html',
+    'weeb3_secure_client.js',
+    'weeb3_tempauth_worker.js',
+    'package.json',
+    'README.md',
     'LICENSE',
     'weeb3_secure_vault.d.ts',
     'weeb3_secure_vault_bg.wasm.d.ts'
@@ -59,6 +72,7 @@ class Code_One {
     }
 
     if (build[0] && wbuild[0]) {
+      remove_non_service_static_artifacts();
       copy_docs_assets();
 
       var mist = gitcoal(w1);
@@ -100,6 +114,16 @@ class Code_One {
 
     File.copy(source, destination);
     trace('Copied service asset: ' + source + ' -> ' + destination);
+  }
+
+  static public function remove_non_service_static_artifacts():Void {
+    for (asset in NON_SERVICE_STATIC_ARTIFACTS) {
+      var path = './static/' + asset;
+      if (FileSystem.exists(path) && !FileSystem.isDirectory(path)) {
+        FileSystem.deleteFile(path);
+        trace('Removed non-service static artifact: ' + path);
+      }
+    }
   }
 
   static public function remove_non_service_docs_artifacts():Void {
