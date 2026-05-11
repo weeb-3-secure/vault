@@ -1,5 +1,3 @@
-//! Examples for code that has already moved into the weeb-3-secure origin.
-
 use weeb3_secure_vault::{VaultStorage, operations};
 
 pub async fn stamp_chunk_inside_vault(

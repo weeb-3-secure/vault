@@ -199,6 +199,12 @@ impl Weeb3SecureVaultClient {
             .await
     }
 
+    #[wasm_bindgen(js_name = resetStamp)]
+    pub async fn reset_stamp(&self, options: JsValue) -> Result<JsValue, JsValue> {
+        self.authed_rpc("resetStamp", identity(&options), json!({}), json!({}))
+            .await
+    }
+
     #[wasm_bindgen(js_name = createFeedUpdateSocWithStamp)]
     pub async fn create_feed_update_soc_with_stamp(
         &self,
@@ -542,6 +548,7 @@ fn default_permissions() -> Value {
     json!([
         "batchOwner",
         "stampChunk",
+        "resetStamp",
         "socSign",
         "feedOwner",
         "migrateSecrets",

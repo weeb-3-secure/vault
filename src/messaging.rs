@@ -272,6 +272,30 @@ async fn dispatch_result(
                 .await
         }
 
+        VaultRequest::ResetStamp {
+            request_id,
+            app_id,
+            manifest_hash,
+            auth: proof,
+        } => {
+            let payload = json!({});
+            let grant = require_auth(
+                app,
+                session,
+                RpcAuthCheck {
+                    request_id: &request_id,
+                    op: "resetStamp",
+                    app_id: &app_id,
+                    manifest_hash: &manifest_hash,
+                    permission: VaultPermission::ResetStamp,
+                    proof: &proof,
+                    payload: &payload,
+                },
+            )
+            .await?;
+            operations::reset_stamp(&app.storage, &grant.wallet_address_hex).await
+        }
+
         VaultRequest::CreateFeedUpdateSocWithStamp {
             request_id,
             app_id,

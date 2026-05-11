@@ -37,6 +37,9 @@ jobs:
         with:
           node-version: 24
 
+      - name: Setup Firefox
+        uses: browser-actions/setup-firefox@v1
+
       - name: Check Rust formatting
         run: cargo fmt --check
 
@@ -52,6 +55,14 @@ jobs:
         env:
           RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
         run: cargo clippy --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Test Rust host
+        run: cargo test
+
+      - name: Test browser function path
+        env:
+          RUSTFLAGS: '--cfg getrandom_backend="wasm_js"'
+        run: wasm-pack test --headless --firefox
 
       - name: Build wasm target
         env:

@@ -16,8 +16,6 @@ pub struct SocChunkInternal {
     pub wrapped_address: Vec<u8>,
 }
 
-/// Equivalent to current weeb-3 conventions::content_address for a single Swarm chunk.
-/// Input must be `span_le_8 || payload`, where payload is at most 4096 bytes.
 pub fn content_address(chunk_content: &[u8]) -> Result<Vec<u8>, VaultError> {
     if chunk_content.len() <= SPAN_SIZE {
         return Err(VaultError::internal(
@@ -79,8 +77,6 @@ fn bmt_hash_layered(content: &[u8], length: usize) -> Result<Vec<u8>, VaultError
         .ok_or_else(|| VaultError::internal("BMT hash produced no root"))
 }
 
-/// Convert the public feed topic representation to the 32-byte Swarm feed topic bytes.
-/// If the caller passes a 32-byte hex topic, use it directly. Otherwise hash the UTF-8 topic.
 pub fn topic_to_bytes(topic: &str) -> Result<(Vec<u8>, String), VaultError> {
     let cleaned = topic.strip_prefix("0x").unwrap_or(topic);
     if let Ok(decoded) = hex::decode(cleaned)
@@ -101,8 +97,6 @@ pub fn feed_update_id(topic: &str, feed_index: u64) -> Result<(Vec<u8>, String),
     Ok((id, topic_hex))
 }
 
-/// Equivalent to current weeb-3 upload::make_soc(...), but the private owner key
-/// is supplied only by the vault storage layer and never crosses the RPC boundary.
 pub async fn make_soc_with_owner_key(
     chunk_content: &[u8],
     owner_key: &[u8],
@@ -128,8 +122,6 @@ pub async fn make_soc_with_owner_key(
     let wrapped_address = content_address(chunk_content)?;
     let digest = keccak256([id_bytes.to_vec(), wrapped_address.clone()].concat()).to_vec();
 
-    // Preserve weeb-3 behavior: sign_message over the SOC digest bytes.
-    // This is not exposed as a generic signMessage RPC.
     let signature = soc_signer
         .sign_message(digest.as_slice())
         .await
@@ -158,4 +150,51 @@ pub async fn make_soc_with_owner_key(
         id_bytes: id_bytes.to_vec(),
         wrapped_address,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_topic_is_used_directly() {
+        let topic = "0x0101010101010101010101010101010101010101010101010101010101010101";
+        let (bytes, topic_hex) = topic_to_bytes(topic).expect("hex topic should parse");
+
+        assert_eq!(bytes, vec![1u8; 32]);
+        assert_eq!(
+            topic_hex,
+            "0101010101010101010101010101010101010101010101010101010101010101"
+        );
+    }
+
+    #[test]
+    fn text_topic_hashes_to_bytes() {
+        let topic = "weeb-3-secure-function-test";
+        let expected = keccak256(topic.as_bytes()).to_vec();
+        let (bytes, topic_hex) = topic_to_bytes(topic).expect("text topic should hash");
+
+        assert_eq!(bytes, expected);
+        assert_eq!(topic_hex, hex::encode(bytes));
+    }
+
+    #[test]
+    fn feed_update_id_uses_little_endian_index() {
+        let topic = "weeb-3-secure-function-test";
+        let feed_index = 7u64;
+        let (topic_bytes, topic_hex) = topic_to_bytes(topic).expect("topic should hash");
+        let expected = keccak256([topic_bytes, feed_index.to_le_bytes().to_vec()].concat());
+        let (id, returned_topic_hex) =
+            feed_update_id(topic, feed_index).expect("feed update id should build");
+
+        assert_eq!(id, expected.to_vec());
+        assert_eq!(returned_topic_hex, topic_hex);
+    }
+
+    #[test]
+    fn content_address_requires_payload_after_span() {
+        let only_span = vec![0u8; SPAN_SIZE];
+
+        assert!(content_address(&only_span).is_err());
+    }
 }

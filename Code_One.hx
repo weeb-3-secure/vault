@@ -51,12 +51,17 @@ class Code_One {
 
     var build:Array<Bool> = [false];
     var wbuild:Array<Bool> = [false];
+    var test:Array<Bool> = [false];
+    var wtest:Array<Bool> = [false];
+
+    clientele('cargo', ['test'], count, test);
 
     var old_rustflags = Sys.getEnv('RUSTFLAGS');
     Sys.putEnv('RUSTFLAGS', '--cfg getrandom_backend="wasm_js"');
 
     clientele('cargo', ['fix', '--target', 'wasm32-unknown-unknown', '--allow-staged', '--allow-dirty'], count);
     clientele('cargo', ['build', '--target', 'wasm32-unknown-unknown'], count, build);
+    clientele('wasm-pack', ['test', '--headless', '--firefox'], count, wtest);
     clientele('wasm-pack', [
       '-v',
       'build',
@@ -71,7 +76,7 @@ class Code_One {
       Sys.putEnv('RUSTFLAGS', old_rustflags);
     }
 
-    if (build[0] && wbuild[0]) {
+    if (test[0] && build[0] && wtest[0] && wbuild[0]) {
       remove_non_service_static_artifacts();
       copy_docs_assets();
 
@@ -91,7 +96,7 @@ class Code_One {
         clientele('git', ['push', 'origin', 'main'], count);
       }
     } else {
-      trace('Skipping docs copy, number bump, feature branch, merge, and push because cargo build or wasm-pack build failed.');
+      trace('Skipping docs copy, number bump, feature branch, merge, and push because tests or build failed.');
     }
   }
 

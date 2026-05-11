@@ -97,6 +97,10 @@ export async function createWeeb3SecureBridge({
       return { bucketFull: false, stamp: hexToBytes(signed.stampHex), signed };
     },
 
+    async resetStampCounters() {
+      return vault.resetStamp({ appId, manifestHash });
+    },
+
     async pushStampedChunk({ data, soc = false, chunkAddress }) {
       const stamped = await bridge.stampChunkForUpload(chunkAddress);
       if (stamped.bucketFull) {
@@ -174,6 +178,10 @@ export async function secureEnsureUploadBatch(depth, validityDays) {
 
 export async function secureStampChunk(chunkAddressHex) {
   return (await requireActiveBridge().stampChunkForUpload(chunkAddressHex)).signed;
+}
+
+export async function secureResetStamp() {
+  return requireActiveBridge().resetStampCounters();
 }
 
 export async function secureEnsureFeedOwner() {

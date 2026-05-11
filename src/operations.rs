@@ -171,6 +171,23 @@ pub async fn stamp_chunk(
         .map_err(|e| VaultError::internal(format!("postage result encode failed: {e:?}")))
 }
 
+pub async fn reset_stamp(
+    storage: &VaultStorage,
+    wallet_address_hex: &str,
+) -> Result<serde_json::Value, VaultError> {
+    let secrets = load_batch_secrets(storage, wallet_address_hex).await?;
+    let batch_id_hex = hex::encode(&secrets.batch_id);
+    let counters_cleared = storage
+        .reset_stamp_counters_for_wallet(wallet_address_hex, &batch_id_hex)
+        .await?;
+    Ok(serde_json::json!({
+        "reset": true,
+        "batchIdHex": batch_id_hex,
+        "countersCleared": counters_cleared,
+        "publicState": storage.public_batch_state_for_wallet(wallet_address_hex).await?
+    }))
+}
+
 pub async fn stamp_chunk_from_database(
     storage: &VaultStorage,
     wallet_address_hex: &str,

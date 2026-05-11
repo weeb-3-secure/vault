@@ -4,6 +4,7 @@ version = "0.0.1"
 edition = "2024"
 description = "Rust/WASM secure-origin vault for weeb-3 batch/feed keys with memory-only temp auth"
 license = "MIT"
+autoexamples = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -32,3 +33,6 @@ base64 = "0.22"
 getrandom = { version = "0.3.3", features = ["wasm_js"] }
 getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
 zeroize = "1.8"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"

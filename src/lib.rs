@@ -1,42 +1,66 @@
-#![cfg(target_arch = "wasm32")]
-
+#[cfg(target_arch = "wasm32")]
 mod authorization;
+#[cfg(target_arch = "wasm32")]
 pub mod database;
+#[cfg(target_arch = "wasm32")]
 mod document;
 pub mod failures;
+#[cfg(target_arch = "wasm32")]
 mod messaging;
+#[cfg(target_arch = "wasm32")]
 pub mod operations;
 pub mod schema;
+#[cfg(target_arch = "wasm32")]
+mod selftesting;
+#[cfg(target_arch = "wasm32")]
 mod shell_vault;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(all(test, not(target_arch = "wasm32")), allow(dead_code))]
 mod swarm_chunk;
 
+#[cfg(target_arch = "wasm32")]
 pub use database::VaultStorage;
 pub use schema::*;
+#[cfg(target_arch = "wasm32")]
+pub use selftesting::run_function_test_report;
+#[cfg(target_arch = "wasm32")]
 pub use shell_vault::Weeb3SecureVaultClient;
 
+#[cfg(target_arch = "wasm32")]
 use crate::database::VaultStorage as Storage;
+#[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
+#[cfg(target_arch = "wasm32")]
 use std::collections::{HashSet, VecDeque};
+#[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::spawn_local;
+#[cfg(target_arch = "wasm32")]
 use web_sys::{MessageEvent, MessagePort};
 
+#[cfg(target_arch = "wasm32")]
 const TEMP_AUTH_REPLAY_CACHE_LIMIT: usize = 4096;
 
+#[cfg(target_arch = "wasm32")]
 #[derive(Default)]
 struct TempAuthReplayCache {
     order: VecDeque<String>,
     seen: HashSet<String>,
 }
 
+#[cfg(target_arch = "wasm32")]
 pub struct VaultApp {
     pub config: schema::VaultConfig,
     pub storage: Rc<Storage>,
     temp_auth_replay_cache: RefCell<TempAuthReplayCache>,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl VaultApp {
     pub fn remember_temp_auth_request(
         &self,
@@ -62,6 +86,7 @@ impl VaultApp {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn start_weeb3_secure_vault(config: JsValue) -> Result<(), JsValue> {
     let config: schema::VaultConfig = if config.is_null() || config.is_undefined() {
@@ -74,6 +99,7 @@ pub async fn start_weeb3_secure_vault(config: JsValue) -> Result<(), JsValue> {
     start_vault_app(config).await
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(js_name = startWeeb3SecureVaultFromPage)]
 pub async fn start_weeb3_secure_vault_from_page() -> Result<(), JsValue> {
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
@@ -94,6 +120,7 @@ pub async fn start_weeb3_secure_vault_from_page() -> Result<(), JsValue> {
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
 fn get_all_params(params: &web_sys::UrlSearchParams, name: &str) -> Vec<String> {
     let values = params.get_all(name);
     (0..values.length())
@@ -101,6 +128,7 @@ fn get_all_params(params: &web_sys::UrlSearchParams, name: &str) -> Vec<String> 
         .collect()
 }
 
+#[cfg(target_arch = "wasm32")]
 async fn start_vault_app(config: schema::VaultConfig) -> Result<(), JsValue> {
     let storage = Storage::open()
         .await
@@ -116,6 +144,7 @@ async fn start_vault_app(config: schema::VaultConfig) -> Result<(), JsValue> {
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
 fn install_message_listener(app: Rc<VaultApp>) -> Result<(), JsValue> {
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
 
@@ -154,7 +183,6 @@ fn install_message_listener(app: Rc<VaultApp>) -> Result<(), JsValue> {
                 .clone()
                 .unwrap_or(schema::SessionKind::OfficialShell);
             if !matches!(session_kind, schema::SessionKind::OfficialShell) {
-                // Privileged functions require official shell + temp-auth. DApp sessions should go through the shell API.
                 document::log("ignored non-shell vault session init");
                 return;
             }
@@ -208,6 +236,7 @@ fn install_message_listener(app: Rc<VaultApp>) -> Result<(), JsValue> {
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
 fn attach_port(app: Rc<VaultApp>, session: schema::SessionContext, port: MessagePort) {
     let ready = schema::SessionReady {
         kind: "weeb3SecureVaultReady".to_string(),
@@ -254,6 +283,7 @@ fn attach_port(app: Rc<VaultApp>, session: schema::SessionContext, port: Message
     ));
 }
 
+#[cfg(target_arch = "wasm32")]
 fn post_response(port: &MessagePort, response: &schema::VaultResponse) {
     match serde_wasm_bindgen::to_value(response) {
         Ok(value) => {

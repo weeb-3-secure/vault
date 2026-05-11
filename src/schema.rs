@@ -86,6 +86,7 @@ pub enum BatchValidityStatus {
 pub enum VaultPermission {
     BatchOwner,
     StampChunk,
+    ResetStamp,
     SocSign,
     FeedOwner,
     MigrateSecrets,
@@ -263,6 +264,12 @@ pub enum VaultRequest {
         auth: TempAuthProof,
         chunk_address_hex: String,
     },
+    ResetStamp {
+        request_id: String,
+        app_id: String,
+        manifest_hash: Option<String>,
+        auth: TempAuthProof,
+    },
     CreateFeedUpdateSocWithStamp {
         request_id: String,
         app_id: String,
@@ -297,6 +304,7 @@ impl VaultRequest {
             | Self::EnsureFeedOwner { request_id, .. }
             | Self::LoadFeedOwner { request_id, .. }
             | Self::StampChunk { request_id, .. }
+            | Self::ResetStamp { request_id, .. }
             | Self::CreateFeedUpdateSocWithStamp { request_id, .. }
             | Self::PutMigratedSecrets { request_id, .. } => request_id,
         }

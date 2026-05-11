@@ -129,6 +129,37 @@ impl VaultStorage {
         Ok((index, false))
     }
 
+    pub async fn reset_stamp_counters_for_wallet(
+        &self,
+        wallet_address_hex: &str,
+        batch_id_hex: &str,
+    ) -> Result<u32, VaultError> {
+        let prefix = stamp_counter_prefix(wallet_address_hex, batch_id_hex)?;
+        let upper = format!("{prefix}~");
+        let tx = self
+            .db
+            .transaction(STORE_COUNTERS)
+            .with_mode(TransactionMode::Readwrite)
+            .build()
+            .map_err(js_err)?;
+        let store = tx.object_store(STORE_COUNTERS).map_err(js_err)?;
+        let deleted = store
+            .count()
+            .with_query(prefix.clone()..upper.clone())
+            .serde()
+            .map_err(js_err)?
+            .await
+            .map_err(js_err)?;
+        store
+            .delete(prefix..upper)
+            .serde()
+            .map_err(js_err)?
+            .await
+            .map_err(js_err)?;
+        tx.commit().await.map_err(js_err)?;
+        Ok(deleted)
+    }
+
     pub async fn ensure_batch_owner_key_for_wallet(
         &self,
         wallet_address_hex: &str,
@@ -214,6 +245,23 @@ impl VaultStorage {
             feed_owner_address_hex,
         })
     }
+}
+
+fn stamp_counter_prefix(
+    wallet_address_hex: &str,
+    batch_id_hex: &str,
+) -> Result<String, VaultError> {
+    let wallet = normalize_wallet_address_hex(wallet_address_hex)?;
+    let cleaned = batch_id_hex.strip_prefix("0x").unwrap_or(batch_id_hex);
+    let decoded = hex::decode(cleaned)
+        .map_err(|e| VaultError::internal(format!("invalid batch id hex: {e:?}")))?;
+    if decoded.len() != 32 {
+        return Err(VaultError::internal(format!(
+            "batch id must be 32 bytes, got {}",
+            decoded.len()
+        )));
+    }
+    Ok(format!("stamp:{wallet}:{cleaned}:"))
 }
 
 pub fn random_32() -> Result<Vec<u8>, VaultError> {
