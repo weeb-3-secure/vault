@@ -217,10 +217,6 @@ pub enum VaultRequest {
         request_id: String,
         public_key_hex: String,
     },
-    GetTempAuthGrant {
-        request_id: String,
-        public_key_hex: String,
-    },
     GetBatchState {
         request_id: String,
     },
@@ -294,7 +290,6 @@ impl VaultRequest {
             Self::Ping { request_id }
             | Self::AuthorizeTempAuth { request_id, .. }
             | Self::RevokeTempAuth { request_id, .. }
-            | Self::GetTempAuthGrant { request_id, .. }
             | Self::GetBatchState { request_id }
             | Self::CheckBatchState { request_id, .. }
             | Self::PrepareBatchPurchase { request_id, .. }

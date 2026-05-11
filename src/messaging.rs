@@ -96,13 +96,6 @@ async fn dispatch_result(
                 .map_err(|e| VaultError::internal(format!("temp auth revoke encode failed: {e:?}")))
         }
 
-        VaultRequest::GetTempAuthGrant { public_key_hex, .. } => {
-            ensure_official_shell(session)?;
-            let grant = authorization::get_temp_auth_grant(&app.storage, &public_key_hex).await?;
-            serde_json::to_value(grant)
-                .map_err(|e| VaultError::internal(format!("temp auth grant encode failed: {e:?}")))
-        }
-
         VaultRequest::GetBatchState { .. } => Ok(json!({
             "walletScoped": true,
             "message": "batch/feed state is wallet-scoped; use checkBatchState with temp-auth"

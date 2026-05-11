@@ -2,9 +2,9 @@
 //!
 //! The imported JS functions are narrow exports from an official shell module.
 //! In this repo, `tempauth_full_flow.js` shows that module shape: it imports
-//! `Weeb3SecureVaultClient`, keeps the client private, and exposes only upload
-//! and feed operations needed by weeb-3. Do not attach these capabilities to
-//! `window` or a dApp bridge.
+//! `Weeb3SecureVaultClient`, gets an origin-specific wallet authorization,
+//! keeps the client private, and exposes only upload and feed operations needed
+//! by weeb-3. Do not attach these capabilities to `window` or a dApp bridge.
 
 use js_sys::{Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;

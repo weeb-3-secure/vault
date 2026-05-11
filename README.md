@@ -20,6 +20,8 @@ Because these are different origins, browser storage is separated. `weeb-3-secur
 
 Vault secrets are also scoped by authorizing wallet. A temp-auth grant created from wallet `X` can only read, create, stamp with, or bump counters for the batch/feed keys stored under wallet `X`. A signature from another wallet creates a separate namespace and does not unlock the first wallet's keys.
 
+The wallet confirmation message names the client origin receiving permission, the `weeb-3-secure` vault origin holding the keys, the allowed vault functions, and the expiry. Keys are wallet-scoped rather than origin-scoped, so another origin using `weeb-3` as a package can use the same wallet's vault keys only after the user signs a separate authorization for that origin.
+
 ## Security Model
 
 The vault origin stores:
@@ -110,7 +112,6 @@ Official-shell temp-auth:
 ```text
 authorizeTempAuth
 revokeTempAuth
-getTempAuthGrant
 checkBatchState
 prepareBatchPurchase
 commitBatchPurchase
@@ -226,15 +227,19 @@ Inside the vault, this creates or loads the private feed owner key, computes the
 import init, { Weeb3SecureVaultClient } from "/vault/weeb3_secure_vault.js";
 
 await init();
+const vaultUrl = new URL("https://weeb-3-secure.github.io/vault/");
+vaultUrl.searchParams.append("allow", location.origin);
+
 const vault = await Weeb3SecureVaultClient.connect({
-  vaultUrl: "https://weeb-3-secure.github.io/vault/",
+  vaultUrl: vaultUrl.href,
   targetOrigin: "https://weeb-3-secure.github.io",
-  clientName: "official-weeb-3-shell",
+  clientName: `weeb-3-shell:${location.origin}`,
   shellBuildId: "weeb-3-main-2026-05-09",
   shellInstanceNonce: crypto.randomUUID(),
 });
 
 await vault.authorizeTempAuth({
+  appId: location.origin,
   allowedTopics: ["*"],
   ttlMs: 6 * 60 * 60 * 1000,
 });

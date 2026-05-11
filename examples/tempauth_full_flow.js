@@ -1,15 +1,18 @@
 import init, { Weeb3SecureVaultClient } from "../static/weeb3_secure_vault.js";
 
+const DEFAULT_VAULT_URL = "https://weeb-3-secure.github.io/vault/";
+
 let activeBridge = null;
 
 export async function createWeeb3SecureBridge({
   purchaseBatchForOwner,
   pushChunk,
-  vaultUrl = "https://weeb-3-secure.github.io/vault/",
+  clientOrigin = currentOrigin(),
+  vaultUrl = weeb3SecureVaultUrlForOrigin(clientOrigin),
   targetOrigin = new URL(vaultUrl).origin,
-  clientName = "official-weeb-3-shell",
+  clientName = `weeb-3-shell:${clientOrigin}`,
   shellBuildId = "weeb-3-main-2026-05-09",
-  appId = "official-weeb-3-shell",
+  appId = clientOrigin,
   manifestHash = null,
   allowedTopics = ["*"],
   ttlMs = 6 * 60 * 60 * 1000,
@@ -39,6 +42,14 @@ export async function createWeeb3SecureBridge({
 
   const bridge = {
     vault,
+    authorization: {
+      clientOrigin,
+      vaultUrl,
+      targetOrigin,
+      appId,
+      manifestHash,
+      allowedTopics,
+    },
 
     async close() {
       await vault.revokeTempAuth();
@@ -148,6 +159,15 @@ export function installWeeb3SecureBridge(bridge) {
   activeBridge = bridge;
 }
 
+export function weeb3SecureVaultUrlForOrigin(
+  clientOrigin = currentOrigin(),
+  baseVaultUrl = DEFAULT_VAULT_URL,
+) {
+  const url = new URL(baseVaultUrl);
+  url.searchParams.append("allow", clientOrigin);
+  return url.href;
+}
+
 export async function secureEnsureUploadBatch(depth, validityDays) {
   return requireActiveBridge().ensureUploadBatch({ depth, validityDays });
 }
@@ -178,6 +198,13 @@ function requireActiveBridge() {
     throw new Error("weeb-3-secure bridge has not been installed in the official shell");
   }
   return activeBridge;
+}
+
+function currentOrigin() {
+  if (typeof location === "undefined" || !location.origin) {
+    throw new Error("clientOrigin is required outside a browser page");
+  }
+  return location.origin;
 }
 
 function bytesFromHexOrBytes(value) {

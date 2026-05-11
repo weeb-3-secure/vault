@@ -151,7 +151,7 @@ pub async fn authorize_temp_auth(
         WalletTempAuthConfirmation {
             wallet_address_hex: "0000000000000000000000000000000000000000".to_string(),
             signature_hex: "dev-no-wallet-confirmation".to_string(),
-            message: authorization_payload.to_string(),
+            message: wallet_authorization_message(&authorization_payload),
         }
     };
     let wallet_address_hex = if config.require_confirm_for_temp_auth {
@@ -193,11 +193,7 @@ async fn authorize_with_eip1193_wallet(
         .get(0)
         .as_string()
         .ok_or_else(|| VaultError::denied("wallet returned no account"))?;
-    let message = [
-        "weeb-3-secure temp auth authorization",
-        stable_json(authorization_payload).as_str(),
-    ]
-    .join("\n\n");
+    let message = wallet_authorization_message(authorization_payload);
     let params = Array::new();
     params.push(&JsValue::from_str(&message));
     params.push(&JsValue::from_str(&wallet_address_hex));
@@ -243,12 +239,7 @@ fn verify_wallet_confirmation(
     authorization_payload: &Value,
 ) -> Result<String, VaultError> {
     let wallet_address_hex = normalize_wallet_address_hex(&confirmation.wallet_address_hex)?;
-    let payload_json = stable_json(authorization_payload);
-    let expected_message = [
-        "weeb-3-secure temp auth authorization",
-        payload_json.as_str(),
-    ]
-    .join("\n\n");
+    let expected_message = wallet_authorization_message(authorization_payload);
 
     if confirmation.message != expected_message {
         return Err(VaultError::denied(
@@ -276,6 +267,76 @@ fn verify_wallet_confirmation(
     Ok(wallet_address_hex)
 }
 
+fn wallet_authorization_message(authorization_payload: &Value) -> String {
+    let client_origin = payload_string(authorization_payload, "clientOrigin");
+    let vault_origin = payload_string(authorization_payload, "vaultOrigin");
+    let app_id = payload_string(authorization_payload, "appId");
+    let manifest_hash = payload_optional_string(authorization_payload, "manifestHash");
+    let permissions = payload_string_list(authorization_payload, "permissions");
+    let allowed_topics = payload_string_list(authorization_payload, "allowedTopics");
+    let temp_auth_public_key = payload_string(authorization_payload, "tempAuthPublicKeyHex");
+    let expires_at_ms = payload_number(authorization_payload, "expiresAtMs");
+    let machine_readable = stable_json(authorization_payload);
+
+    [
+        "weeb-3-secure vault authorization".to_string(),
+        format!(
+            "You are giving this origin permission to request weeb-3-secure signing and key-management functions:\n{client_origin}"
+        ),
+        format!("Vault origin holding the private keys:\n{vault_origin}"),
+        "This permission is scoped to the wallet you are signing with. The vault keys are wallet-scoped, not origin-scoped; another origin can use the same wallet-scoped keys only after you sign a separate authorization for that origin.".to_string(),
+        "Private keys stay in the weeb-3-secure origin. This does not grant Swarm push/retrieve capability or on-chain transaction permission.".to_string(),
+        format!("Allowed vault functions:\n{permissions}"),
+        format!("Allowed feed topics:\n{allowed_topics}"),
+        format!("App id:\n{app_id}"),
+        format!("Manifest hash:\n{manifest_hash}"),
+        format!("Temporary authorization public key:\n{temp_auth_public_key}"),
+        format!("Expires at Unix milliseconds:\n{expires_at_ms}"),
+        format!("Machine-readable authorization:\n{machine_readable}"),
+    ]
+    .join("\n\n")
+}
+
+fn payload_string(payload: &Value, name: &str) -> String {
+    payload
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or("(missing)")
+        .to_string()
+}
+
+fn payload_optional_string(payload: &Value, name: &str) -> String {
+    payload
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or("(none)")
+        .to_string()
+}
+
+fn payload_string_list(payload: &Value, name: &str) -> String {
+    let Some(values) = payload.get(name).and_then(Value::as_array) else {
+        return "(none)".to_string();
+    };
+    let lines = values
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|value| format!("- {value}"))
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        "(none)".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn payload_number(payload: &Value, name: &str) -> String {
+    payload
+        .get(name)
+        .and_then(Value::as_f64)
+        .map(|value| format!("{value:.0}"))
+        .unwrap_or_else(|| "(missing)".to_string())
+}
+
 pub async fn revoke_temp_auth(
     storage: &VaultStorage,
     public_key_hex: &str,
@@ -291,17 +352,6 @@ pub async fn revoke_temp_auth(
         .set_json(STORE_TEMP_AUTH_GRANTS, &key, &grant)
         .await?;
     Ok(grant)
-}
-
-pub async fn get_temp_auth_grant(
-    storage: &VaultStorage,
-    public_key_hex: &str,
-) -> Result<TempAuthGrant, VaultError> {
-    let key = normalize_public_key_hex(public_key_hex)?;
-    storage
-        .get_json(STORE_TEMP_AUTH_GRANTS, &key)
-        .await?
-        .ok_or_else(|| VaultError::not_found("temp auth grant not found"))
 }
 
 pub async fn require_temp_auth_permission(

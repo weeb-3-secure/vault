@@ -10,10 +10,16 @@ Keep the bridge private to official shell code:
 import {
   createWeeb3SecureBridge,
   installWeeb3SecureBridge,
+  weeb3SecureVaultUrlForOrigin,
   weeb3PostPushChunkAdapter,
 } from "./weeb-3-secure/examples/tempauth_full_flow.js";
 
+const clientOrigin = location.origin;
 const secure = await createWeeb3SecureBridge({
+  clientOrigin,
+  vaultUrl: weeb3SecureVaultUrlForOrigin(clientOrigin),
+  appId: clientOrigin,
+  manifestHash: null,
   purchaseBatchForOwner: ({ ownerAddressHex, depth, validityDays }) =>
     buyPostageBatchWithPayer({ ownerAddressHex, depth, validityDays }),
   pushChunk: weeb3PostPushChunkAdapter(weeb3),
@@ -24,7 +30,9 @@ installWeeb3SecureBridge(secure);
 
 Do not expose `secure`, `secure.vault`, or the memory-only temp-auth signer to service-worker-routed dApp code.
 
-The wallet that authorizes temp-auth is the wallet namespace. If wallet `X` authorizes the bridge, all batch/feed keys and bucket counters used through that bridge belong to wallet `X` only.
+The wallet prompt names `clientOrigin` as the origin receiving permission to call `weeb-3-secure` signing and key-management functions. The wallet that authorizes temp-auth is the wallet namespace. If wallet `X` authorizes the bridge, all batch/feed keys and bucket counters used through that bridge belong to wallet `X` only.
+
+Keys are wallet-scoped, not origin-scoped. If `https://example.app` uses `weeb-3` as a package and wants to reuse wallet `X`'s vault keys, it should open the vault with `weeb3SecureVaultUrlForOrigin("https://example.app")` and the user must sign a separate authorization message for `https://example.app`.
 
 If `weeb-3` Rust/WASM imports JS functions, use the shape in `examples/browser_imports.rs`. Those imports call narrow module exports from the official shell bridge; they are still not direct raw signer exports from `weeb-3-secure` WASM.
 
