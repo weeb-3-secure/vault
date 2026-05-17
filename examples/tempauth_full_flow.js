@@ -176,8 +176,8 @@ export async function secureEnsureUploadBatch(depth, validityDays) {
   return requireActiveBridge().ensureUploadBatch({ depth, validityDays });
 }
 
-export async function secureStampChunk(chunkAddressHex) {
-  return (await requireActiveBridge().stampChunkForUpload(chunkAddressHex)).signed;
+export async function secureStampChunk(chunkAddress) {
+  return (await requireActiveBridge().stampChunkForUpload(chunkAddress)).signed;
 }
 
 export async function secureResetStamp() {

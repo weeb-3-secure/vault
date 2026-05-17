@@ -196,6 +196,7 @@ async fn dispatch_result(
                 batch_valid_until_ms,
             )
             .await
+            .inspect(|_| app.clear_stamp_signer_cache())
         }
 
         VaultRequest::EnsureFeedOwner {
@@ -268,8 +269,13 @@ async fn dispatch_result(
                 },
             )
             .await?;
-            operations::stamp_chunk(&app.storage, &grant.wallet_address_hex, chunk_address_hex)
-                .await
+            operations::stamp_chunk_with_cache(
+                &app.storage,
+                &app.stamp_signer_cache,
+                &grant.wallet_address_hex,
+                chunk_address_hex,
+            )
+            .await
         }
 
         VaultRequest::ResetStamp {
@@ -382,6 +388,7 @@ async fn dispatch_result(
                 feed_owner_key_hex,
             )
             .await
+            .inspect(|_| app.clear_stamp_signer_cache())
         }
     }
 }

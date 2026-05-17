@@ -2,7 +2,9 @@ use crate::database::VaultStorage;
 use crate::failures::VaultError;
 use crate::{operations, swarm_chunk};
 use alloy_primitives::{Signature, keccak256};
+use futures_util::future::join_all;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_name = runWeeb3SecureVaultFunctionTest)]
@@ -25,7 +27,7 @@ pub async fn run_function_test_report() -> Result<Value, VaultError> {
         &storage,
         &wallet_address_hex,
         batch_id_hex.clone(),
-        4,
+        64,
         Some(17),
         None,
     )
@@ -46,11 +48,41 @@ pub async fn run_function_test_report() -> Result<Value, VaultError> {
 
     let reset = operations::reset_stamp(&storage, &wallet_address_hex).await?;
     let third_stamp =
-        operations::stamp_chunk_from_database(&storage, &wallet_address_hex, chunk_address).await?;
+        operations::stamp_chunk_from_database(&storage, &wallet_address_hex, chunk_address.clone())
+            .await?;
     if third_stamp.index != 0 {
         return Err(VaultError::internal(format!(
             "unexpected stamp index after reset: {}",
             third_stamp.index
+        )));
+    }
+
+    let cache = RefCell::new(operations::StampSignerCache::default());
+    let concurrent_stamps = join_all((0..16).map(|_| {
+        operations::stamp_chunk_from_database_cached(
+            &storage,
+            &cache,
+            &wallet_address_hex,
+            chunk_address.clone(),
+        )
+    }))
+    .await;
+    let mut concurrent_indexes = Vec::new();
+    for stamp in concurrent_stamps {
+        let stamp = stamp?;
+        if stamp.bucket_full {
+            return Err(VaultError::internal(
+                "concurrent cached stamp unexpectedly returned bucket full",
+            ));
+        }
+        concurrent_indexes.push(stamp.index);
+    }
+    concurrent_indexes.sort_unstable();
+    let expected_indexes = (1..=16).collect::<Vec<u32>>();
+    if concurrent_indexes != expected_indexes {
+        return Err(VaultError::internal(format!(
+            "unexpected concurrent stamp indexes: {:?}",
+            concurrent_indexes
         )));
     }
 
@@ -82,7 +114,8 @@ pub async fn run_function_test_report() -> Result<Value, VaultError> {
             "firstIndex": first_stamp.index,
             "secondIndex": second_stamp.index,
             "reset": reset,
-            "postResetIndex": third_stamp.index
+            "postResetIndex": third_stamp.index,
+            "concurrentCachedIndexes": concurrent_indexes
         },
         "soc": {
             "validByWeeb3Rule": soc_valid_by_weeb3_rule,

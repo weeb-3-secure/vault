@@ -100,7 +100,7 @@ RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
   wasm-pack test --headless --firefox
 ```
 
-The browser test covers IndexedDB-backed batch setup, stamping, stamp reset, SOC creation, and `weeb-3`-style SOC validation.
+The browser test covers IndexedDB-backed batch setup, stamping, stamp reset, concurrent cached stamping, SOC creation, and `weeb-3`-style SOC validation.
 
 ## Function Test
 
@@ -164,7 +164,7 @@ await vault.commitBatchPurchase({
 
 ```js
 const signed = await vault.stampChunk({
-  chunkAddress: chunkAddressHexOrBytes,
+  chunkAddress: chunkAddressBytes,
 });
 
 if (signed.bucketFull) {
@@ -178,6 +178,46 @@ await weeb3PushChunk({
 ```
 
 There is no `bumpBucket` RPC or wasm-bindgen export. Bucket counters are reserved only inside stamping operations.
+
+For high-rate uploads, `weeb-3` may keep a bounded window of individual `stampChunk` requests in flight. Each request must still carry its own temp-auth proof and each response must be handled independently:
+
+```js
+const stampConcurrency = 32;
+const pending = new Set();
+
+for (const work of uploadChunks) {
+  const task = (async () => {
+    for (;;) {
+      const candidate = rerandomizableChunk(work);
+      const signed = await vault.stampChunk({
+        appId: location.origin,
+        chunkAddress: candidate.address,
+      });
+      if (!signed.bucketFull) {
+        await weeb3PushChunk({
+          chunk: candidate.bytes,
+          stampHex: signed.stampHex,
+        });
+        return candidate.reference;
+      }
+    }
+  })();
+
+  pending.add(task);
+  task.finally(() => pending.delete(task));
+  if (pending.size >= stampConcurrency) {
+    await Promise.race(pending);
+  }
+}
+
+await Promise.all(pending);
+```
+
+Use `Uint8Array` chunk addresses when possible to avoid per-stamp hex conversion. If a stamp response has `bucketFull: true`, rerandomize only that chunk and retry it; do not reset the whole upload.
+
+The vault keeps stamp responses individual. Internally it may cache the current wallet-scoped batch signer for the loaded page session, and clears that cache after batch commit or key migration. This does not export keys, skip temp-auth, or create a public `bumpBucket` capability.
+
+Do not call `resetStamp`, `commitBatchPurchase`, or `putMigratedSecrets` while upload stamp requests are in flight. Reset is an upload-level operation for intentionally reusing the current batch from index zero; commit and migration change the cached batch signer.
 
 Reset the authorized wallet's current batch counters with:
 

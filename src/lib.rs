@@ -57,6 +57,7 @@ struct TempAuthReplayCache {
 pub struct VaultApp {
     pub config: schema::VaultConfig,
     pub storage: Rc<Storage>,
+    pub stamp_signer_cache: RefCell<operations::StampSignerCache>,
     temp_auth_replay_cache: RefCell<TempAuthReplayCache>,
 }
 
@@ -83,6 +84,10 @@ impl VaultApp {
             }
         }
         Ok(())
+    }
+
+    pub fn clear_stamp_signer_cache(&self) {
+        self.stamp_signer_cache.borrow_mut().clear();
     }
 }
 
@@ -137,6 +142,7 @@ async fn start_vault_app(config: schema::VaultConfig) -> Result<(), JsValue> {
     let app = Rc::new(VaultApp {
         config,
         storage: Rc::new(storage),
+        stamp_signer_cache: RefCell::new(operations::StampSignerCache::default()),
         temp_auth_replay_cache: RefCell::new(TempAuthReplayCache::default()),
     });
     install_message_listener(app)?;

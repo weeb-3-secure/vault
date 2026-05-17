@@ -43,6 +43,40 @@ if (!stamped.bucketFull) {
 ```
 
 ```js
+const stampConcurrency = 32;
+const pending = new Set();
+const references = new Array(chunks.length);
+
+for (const [index, chunk] of chunks.entries()) {
+  const task = (async () => {
+    for (;;) {
+      const candidate = rerandomizeIfNeeded(chunk);
+      const stamped = await secure.stampChunkForUpload(candidate.address);
+      if (stamped.bucketFull) {
+        continue;
+      }
+      await weeb3.postPushChunk(
+        candidate.data,
+        candidate.soc,
+        candidate.address,
+        stamped.stamp,
+      );
+      references[index] = candidate.reference;
+      return;
+    }
+  })();
+
+  pending.add(task);
+  task.finally(() => pending.delete(task));
+  if (pending.size >= stampConcurrency) {
+    await Promise.race(pending);
+  }
+}
+
+await Promise.all(pending);
+```
+
+```js
 await secure.resetStampCounters();
 ```
 
