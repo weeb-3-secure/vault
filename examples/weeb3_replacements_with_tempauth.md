@@ -13,6 +13,7 @@ const secure = await createWeeb3SecureBridge({
   clientOrigin,
   vaultUrl: weeb3SecureVaultUrlForOrigin(clientOrigin),
   appId: clientOrigin,
+  networkId: 10, // 10 testnet, 1 mainnet
   manifestHash: null,
   purchaseBatchForOwner: ({ ownerAddressHex, depth, validityDays }) =>
     buyPostageBatchWithPayer({ ownerAddressHex, depth, validityDays }),

@@ -3,12 +3,17 @@ use weeb3_secure_vault::{VaultStorage, operations};
 pub async fn stamp_chunk_inside_vault(
     vault_storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     chunk_address: Vec<u8>,
 ) -> Result<(Vec<u8>, bool), String> {
-    let signed =
-        operations::stamp_chunk_from_database(vault_storage, wallet_address_hex, chunk_address)
-            .await
-            .map_err(|e| e.to_string())?;
+    let signed = operations::stamp_chunk_from_database(
+        vault_storage,
+        wallet_address_hex,
+        network_id,
+        chunk_address,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
 
     if signed.bucket_full {
         return Ok((vec![], true));
@@ -22,6 +27,7 @@ pub async fn stamp_chunk_inside_vault(
 pub async fn feed_soc_with_stamp_inside_vault(
     vault_storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     topic: String,
     index_up: u64,
     soc_wrapped_content: Vec<u8>,
@@ -29,6 +35,7 @@ pub async fn feed_soc_with_stamp_inside_vault(
     let signed = operations::create_feed_update_soc_with_stamp_from_database(
         vault_storage,
         wallet_address_hex,
+        network_id,
         topic,
         index_up,
         soc_wrapped_content,

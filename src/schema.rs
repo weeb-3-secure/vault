@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const VAULT_PROTOCOL_VERSION: u32 = 1;
+pub const VAULT_PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_DB_NAME: &str = "weeb_3_secure_vault";
 pub const STORE_SECRETS: &str = "secrets";
 pub const STORE_TEMP_AUTH_GRANTS: &str = "temp_auth_grants";
@@ -59,6 +59,7 @@ pub struct VaultSecrets {
 #[serde(rename_all = "camelCase")]
 pub struct PublicBatchState {
     pub wallet_address_hex: Option<String>,
+    pub network_id: u64,
     pub has_batch_owner: bool,
     pub has_batch: bool,
     pub batch_id_hex: Option<String>,
@@ -97,6 +98,8 @@ pub enum VaultPermission {
 #[serde(rename_all = "camelCase")]
 pub struct TempAuthGrantInput {
     pub app_id: String,
+    #[serde(default)]
+    pub network_id: Option<u64>,
     pub manifest_hash: Option<String>,
     pub temp_auth_public_key_hex: String,
     pub shell_build_id: Option<String>,
@@ -111,6 +114,8 @@ pub struct TempAuthGrantInput {
 pub struct TempAuthGrant {
     pub client_origin: String,
     pub app_id: String,
+    #[serde(default)]
+    pub network_id: Option<u64>,
     pub manifest_hash: Option<String>,
     pub temp_auth_public_key_hex: String,
     pub shell_build_id: Option<String>,
@@ -151,6 +156,8 @@ pub struct TempAuthSignedRequest {
     pub request_id: String,
     pub op: String,
     pub app_id: String,
+    #[serde(default)]
+    pub network_id: Option<u64>,
     pub manifest_hash: Option<String>,
     pub payload_hash_hex: String,
     pub issued_at_ms: f64,
@@ -159,6 +166,7 @@ pub struct TempAuthSignedRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchPurchasePrepared {
+    pub network_id: u64,
     pub batch_owner_address_hex: String,
     pub has_existing_batch_owner: bool,
     pub depth: u8,
@@ -168,6 +176,7 @@ pub struct BatchPurchasePrepared {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchPurchaseCommitted {
+    pub network_id: u64,
     pub batch_id_hex: String,
     pub batch_bucket_limit: u32,
     pub batch_valid_until_ms: Option<f64>,
@@ -177,6 +186,7 @@ pub struct BatchPurchaseCommitted {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostageStampResult {
+    pub network_id: u64,
     pub bucket_full: bool,
     pub stamp_hex: Option<String>,
     pub batch_id_hex: String,
@@ -189,6 +199,7 @@ pub struct PostageStampResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedUpdateSocWithStampResult {
+    pub network_id: u64,
     pub soc_chunk_hex: String,
     pub soc_address_hex: String,
     pub feed_owner_address_hex: String,
@@ -224,12 +235,16 @@ pub enum VaultRequest {
     CheckBatchState {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
     },
     PrepareBatchPurchase {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
         depth: u8,
@@ -238,6 +253,8 @@ pub enum VaultRequest {
     CommitBatchPurchase {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
         batch_id_hex: String,
@@ -248,18 +265,24 @@ pub enum VaultRequest {
     EnsureFeedOwner {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
     },
     LoadFeedOwner {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
     },
     StampChunk {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
         chunk_address_hex: String,
@@ -267,12 +290,16 @@ pub enum VaultRequest {
     ResetStamp {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
     },
     CreateFeedUpdateSocWithStamp {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
         topic: String,
@@ -282,6 +309,8 @@ pub enum VaultRequest {
     PutMigratedSecrets {
         request_id: String,
         app_id: String,
+        #[serde(default)]
+        network_id: Option<u64>,
         manifest_hash: Option<String>,
         auth: TempAuthProof,
         batch_id_hex: Option<String>,

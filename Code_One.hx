@@ -3,7 +3,6 @@ package;
 import haxe.Int64;
 import sys.FileSystem;
 import sys.io.File;
-import sys.io.Process;
 
 class Code_One {
   static var DOC_SERVICE_ASSETS:Array<String> = [
@@ -143,47 +142,34 @@ class Code_One {
 
   static public function clientele(crx:String, ?arx:Array<String>, ?count:Int64, ?really:Array<Bool>):String {
     if (arx == null) arx = [];
-    trace('Executing: $crx $arx');
+    trace('Executing: $crx ${arx.join(" ")}');
 
-    var process_4 = new Process(crx, arx);
-    var bounce = '';
-    var message = '';
-
+    var exit = -1;
     try {
-      bounce = process_4.stdout.readAll().toString();
+      exit = Sys.command(crx, arx);
     } catch (e:Dynamic) {
-      bounce = '';
-    }
-
-    try {
-      message = process_4.stderr.readAll().toString();
-    } catch (e:Dynamic) {
-      message = '';
-    }
-
-    if (bounce != '') {
-      trace('Announcement: ' + bounce);
-    }
-
-    var exit = process_4.exitCode();
-    process_4.close();
-
-    if (exit != 0) {
-      trace('Warning/Error: Cannot execute process_$count $process_4' + message);
+      trace('Warning/Error: Cannot start process_$count ... $crx ' + Std.string(e));
       if (really != null) {
         really[0] = false;
       }
-      return bounce;
+      count++;
+      return "";
     }
 
-    if (message != '') {
-      trace('Notice: ' + message);
+    if (exit != 0) {
+      trace('Warning/Error: Cannot execute process_$count ... $crx exited with code $exit');
+      if (really != null) {
+        really[0] = false;
+      }
+      count++;
+      return "";
     }
 
     if (really != null) {
       really[0] = true;
     }
-    return bounce;
+    count++;
+    return "";
   }
 
   static public function temporas(?oh:String):Void {

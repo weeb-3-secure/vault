@@ -13,6 +13,7 @@ export async function createWeeb3SecureBridge({
   clientName = `weeb-3-shell:${clientOrigin}`,
   shellBuildId = "weeb-3-main-2026-05-09",
   appId = clientOrigin,
+  networkId = 10,
   manifestHash = null,
   allowedTopics = ["*"],
   ttlMs = 6 * 60 * 60 * 1000,
@@ -35,6 +36,7 @@ export async function createWeeb3SecureBridge({
 
   await vault.authorizeTempAuth({
     appId,
+    networkId,
     manifestHash,
     allowedTopics,
     ttlMs,
@@ -47,6 +49,7 @@ export async function createWeeb3SecureBridge({
       vaultUrl,
       targetOrigin,
       appId,
+      networkId,
       manifestHash,
       allowedTopics,
     },
@@ -57,17 +60,18 @@ export async function createWeeb3SecureBridge({
     },
 
     async getSecureState() {
-      return vault.checkBatchState({ appId, manifestHash });
+      return vault.checkBatchState({ appId, networkId, manifestHash });
     },
 
     async ensureUploadBatch({ depth, validityDays }) {
-      const state = await vault.checkBatchState({ appId, manifestHash });
+      const state = await vault.checkBatchState({ appId, networkId, manifestHash });
       if (state.hasBatch && state.batchValidityStatus !== "expired") {
         return state;
       }
 
       const prepared = await vault.prepareBatchPurchase({
         appId,
+        networkId,
         manifestHash,
         depth,
         validityDays,
@@ -81,6 +85,7 @@ export async function createWeeb3SecureBridge({
 
       return vault.commitBatchPurchase({
         appId,
+        networkId,
         manifestHash,
         batchIdHex: purchased.batchIdHex,
         batchBucketLimit: purchased.batchBucketLimit,
@@ -90,7 +95,7 @@ export async function createWeeb3SecureBridge({
     },
 
     async stampChunkForUpload(chunkAddress) {
-      const signed = await vault.stampChunk({ appId, manifestHash, chunkAddress });
+      const signed = await vault.stampChunk({ appId, networkId, manifestHash, chunkAddress });
       if (signed.bucketFull) {
         return { bucketFull: true, stamp: new Uint8Array(), signed };
       }
@@ -98,7 +103,7 @@ export async function createWeeb3SecureBridge({
     },
 
     async resetStampCounters() {
-      return vault.resetStamp({ appId, manifestHash });
+      return vault.resetStamp({ appId, networkId, manifestHash });
     },
 
     async pushStampedChunk({ data, soc = false, chunkAddress }) {
@@ -115,12 +120,13 @@ export async function createWeeb3SecureBridge({
     },
 
     async ensureFeedOwner() {
-      return vault.ensureFeedOwner({ appId, manifestHash });
+      return vault.ensureFeedOwner({ appId, networkId, manifestHash });
     },
 
     async createFeedUpdateSocWithStamp({ topic, feedIndex, wrappedContent }) {
       const signed = await vault.createFeedUpdateSocWithStamp({
         appId,
+        networkId,
         manifestHash,
         topic,
         feedIndex,

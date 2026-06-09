@@ -8,11 +8,13 @@ Deployment:
 https://weeb-3-secure.github.io/vault/
 ```
 
-It stores private batch/feed keys and postage bucket counters in the `weeb-3-secure.github.io` IndexedDB origin. It does not buy batches, push chunks, retrieve chunks, or talk to chain RPC. Those operations stay in `weeb-3`.
+It stores private batch/feed keys and postage bucket counters in the `weeb-3-secure.github.io` IndexedDB origin. Batch keys, batch ids, and postage counters are separated by wallet and Swarm network id, so testnet and mainnet use different batch owners and counters. It does not buy batches, push chunks, retrieve chunks, or talk to chain RPC. Those operations stay in `weeb-3`.
 
 ## Security Model
 
-Vault records are scoped by the wallet address recovered from the wallet authorization signature. A signature from wallet `X` only unlocks keys and counters stored under wallet `X`.
+Vault records are scoped by the wallet address recovered from the wallet authorization signature. Batch records are additionally scoped by Swarm network id. A signature from wallet `X` for network `10` only unlocks testnet batch keys and counters for wallet `X`; mainnet needs a separate authorization and uses separate batch material.
+
+Older unscoped batch records are not reused as network-scoped records. After upgrading, each network should prepare or migrate its own batch owner and commit its own batch id.
 
 The wallet confirmation message names:
 
@@ -21,6 +23,7 @@ client origin receiving permission
 vault origin holding private keys
 allowed vault functions
 allowed feed topics
+Swarm network id
 temp-auth public key
 expiry
 ```
@@ -30,12 +33,12 @@ Keys are wallet-scoped, not origin-scoped. A second origin can reuse the same wa
 The vault stores:
 
 ```text
-batch_owner_key
-batch_id
-batch_bucket_limit
+network-scoped batch_owner_key
+network-scoped batch_id
+network-scoped batch_bucket_limit
 batch validity metadata
 feed_owner_key
-postage bucket counters
+network-scoped postage bucket counters
 temp-auth grants
 ```
 
@@ -111,7 +114,7 @@ await init();
 console.log(await runWeeb3SecureVaultFunctionTest());
 ```
 
-The function test uses a random test wallet namespace, commits a fake batch, stamps twice, resets counters, stamps again, and checks a vault-signed SOC against the same validation rule as `weeb-3`'s `valid_soc`.
+The function test uses a random test wallet namespace, prepares separate testnet and mainnet batch owners, commits fake batches, verifies separate counters and reset behavior, and checks a vault-signed SOC against the same validation rule as `weeb-3`'s `valid_soc`.
 
 ## Minimal Shell Setup
 
@@ -133,15 +136,19 @@ const vault = await Weeb3SecureVaultClient.connect({
 
 await vault.authorizeTempAuth({
   appId: location.origin,
+  networkId: 10, // 10 testnet, 1 mainnet
   allowedTopics: ["*"],
   ttlMs: 6 * 60 * 60 * 1000,
 });
 ```
 
+Temp-auth grants that include batch, stamp, SOC, migration, or batch-state permissions must include a nonzero `networkId`.
+
 ## Batch Flow
 
 ```js
 const prepared = await vault.prepareBatchPurchase({
+  networkId: 10,
   depth: 18,
   validityDays: 30,
 });
@@ -153,6 +160,7 @@ const purchased = await weeb3BuyPostageBatch({
 });
 
 await vault.commitBatchPurchase({
+  networkId: 10,
   batchIdHex: purchased.batchIdHex,
   batchBucketLimit: purchased.batchBucketLimit,
   batchDepth: prepared.depth,
@@ -164,6 +172,7 @@ await vault.commitBatchPurchase({
 
 ```js
 const signed = await vault.stampChunk({
+  networkId: 10,
   chunkAddress: chunkAddressBytes,
 });
 
@@ -191,6 +200,7 @@ for (const work of uploadChunks) {
       const candidate = rerandomizableChunk(work);
       const signed = await vault.stampChunk({
         appId: location.origin,
+        networkId: 10,
         chunkAddress: candidate.address,
       });
       if (!signed.bucketFull) {
@@ -224,6 +234,7 @@ Reset the authorized wallet's current batch counters with:
 ```js
 await vault.resetStamp({
   appId: location.origin,
+  networkId: 10,
 });
 ```
 
@@ -231,6 +242,7 @@ await vault.resetStamp({
 
 ```js
 const signed = await vault.createFeedUpdateSocWithStamp({
+  networkId: 10,
   topic: "oneplusone-app:links:v1",
   feedIndex: indexUp,
   wrappedContent: socWrappedContentBytes,

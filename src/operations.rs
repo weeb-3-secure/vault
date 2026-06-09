@@ -25,6 +25,7 @@ pub struct StampSignerCache {
 #[derive(Clone)]
 struct CachedStampSigner {
     wallet_address_hex: String,
+    network_id: u64,
     batch_id: Vec<u8>,
     batch_id_hex: String,
     batch_bucket_limit: u32,
@@ -32,6 +33,7 @@ struct CachedStampSigner {
 }
 
 struct StampReservation {
+    network_id: u64,
     batch_id_hex: String,
     chunk_address_hex: String,
     bucket: u32,
@@ -48,49 +50,62 @@ impl StampSignerCache {
 pub async fn put_migrated_secrets(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     batch_id_hex: Option<String>,
     batch_owner_key_hex: Option<String>,
     batch_bucket_limit: Option<u32>,
     feed_owner_key_hex: Option<String>,
 ) -> Result<serde_json::Value, VaultError> {
-    let mut secrets: VaultSecrets = storage
-        .load_or_default_secrets_for_wallet(wallet_address_hex)
+    let mut batch_secrets: VaultSecrets = storage
+        .load_or_default_batch_secrets_for_wallet_network(wallet_address_hex, network_id)
         .await?;
     if let Some(value) = batch_id_hex {
-        secrets.batch_id = decode_hex_exact("batch_id_hex", &value, 32)?;
+        batch_secrets.batch_id = decode_hex_exact("batch_id_hex", &value, 32)?;
     }
     if let Some(value) = batch_owner_key_hex {
-        secrets.batch_owner_key = decode_hex_exact("batch_owner_key_hex", &value, 32)?;
+        batch_secrets.batch_owner_key = decode_hex_exact("batch_owner_key_hex", &value, 32)?;
     }
     if let Some(value) = batch_bucket_limit {
-        secrets.batch_bucket_limit = value;
+        batch_secrets.batch_bucket_limit = value;
     }
-    if let Some(value) = feed_owner_key_hex {
-        secrets.feed_owner_key = decode_hex_exact("feed_owner_key_hex", &value, 32)?;
-    }
-    secrets.batch_last_validity_check_ms = Some(Date::now());
+    batch_secrets.batch_last_validity_check_ms = Some(Date::now());
     storage
-        .save_secrets_for_wallet(wallet_address_hex, &secrets)
+        .save_batch_secrets_for_wallet_network(wallet_address_hex, network_id, &batch_secrets)
         .await?;
+
+    if let Some(value) = feed_owner_key_hex {
+        let mut wallet_secrets: VaultSecrets = storage
+            .load_or_default_secrets_for_wallet(wallet_address_hex)
+            .await?;
+        wallet_secrets.feed_owner_key = decode_hex_exact("feed_owner_key_hex", &value, 32)?;
+        storage
+            .save_secrets_for_wallet(wallet_address_hex, &wallet_secrets)
+            .await?;
+    }
+
     Ok(serde_json::json!({
         "migrated": true,
-        "publicState": storage.public_batch_state_for_wallet(wallet_address_hex).await?
+        "networkId": network_id,
+        "publicState": storage
+            .public_batch_state_for_wallet_network(wallet_address_hex, network_id)
+            .await?
     }))
 }
 
 pub async fn check_batch_state(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
 ) -> Result<serde_json::Value, VaultError> {
     let mut secrets = storage
-        .load_or_default_secrets_for_wallet(wallet_address_hex)
+        .load_or_default_batch_secrets_for_wallet_network(wallet_address_hex, network_id)
         .await?;
     secrets.batch_last_validity_check_ms = Some(Date::now());
     storage
-        .save_secrets_for_wallet(wallet_address_hex, &secrets)
+        .save_batch_secrets_for_wallet_network(wallet_address_hex, network_id, &secrets)
         .await?;
     let state: PublicBatchState = storage
-        .public_batch_state_for_wallet(wallet_address_hex)
+        .public_batch_state_for_wallet_network(wallet_address_hex, network_id)
         .await?;
     serde_json::to_value(state)
         .map_err(|e| VaultError::internal(format!("batch state encode failed: {e:?}")))
@@ -99,6 +114,7 @@ pub async fn check_batch_state(
 pub async fn prepare_batch_purchase(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     depth: u8,
     validity_days: u64,
 ) -> Result<serde_json::Value, VaultError> {
@@ -108,13 +124,14 @@ pub async fn prepare_batch_purchase(
         ));
     }
     let before = storage
-        .public_batch_state_for_wallet(wallet_address_hex)
+        .public_batch_state_for_wallet_network(wallet_address_hex, network_id)
         .await?;
     let key = storage
-        .ensure_batch_owner_key_for_wallet(wallet_address_hex)
+        .ensure_batch_owner_key_for_wallet_network(wallet_address_hex, network_id)
         .await?;
     let owner = public_address_from_private_key(&key)?;
     let result = BatchPurchasePrepared {
+        network_id,
         batch_owner_address_hex: owner,
         has_existing_batch_owner: before.has_batch_owner,
         depth,
@@ -127,13 +144,14 @@ pub async fn prepare_batch_purchase(
 pub async fn commit_batch_purchase(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     batch_id_hex: String,
     batch_bucket_limit: u32,
     batch_depth: Option<u8>,
     batch_valid_until_ms: Option<f64>,
 ) -> Result<serde_json::Value, VaultError> {
     let mut secrets = storage
-        .load_or_default_secrets_for_wallet(wallet_address_hex)
+        .load_or_default_batch_secrets_for_wallet_network(wallet_address_hex, network_id)
         .await?;
     if secrets.batch_owner_key.len() != 32 {
         return Err(VaultError::denied(
@@ -147,15 +165,16 @@ pub async fn commit_batch_purchase(
     secrets.batch_purchased_at_ms = Some(Date::now());
     secrets.batch_last_validity_check_ms = Some(Date::now());
     storage
-        .save_secrets_for_wallet(wallet_address_hex, &secrets)
+        .save_batch_secrets_for_wallet_network(wallet_address_hex, network_id, &secrets)
         .await?;
 
     let result = BatchPurchaseCommitted {
+        network_id,
         batch_id_hex: hex::encode(&secrets.batch_id),
         batch_bucket_limit,
         batch_valid_until_ms,
         public_state: storage
-            .public_batch_state_for_wallet(wallet_address_hex)
+            .public_batch_state_for_wallet_network(wallet_address_hex, network_id)
             .await?,
     };
     serde_json::to_value(result)
@@ -177,32 +196,48 @@ pub async fn load_feed_owner(
     storage: &VaultStorage,
     wallet_address_hex: &str,
 ) -> Result<serde_json::Value, VaultError> {
-    let state = storage
-        .public_batch_state_for_wallet(wallet_address_hex)
+    let secrets = storage
+        .load_or_default_secrets_for_wallet(wallet_address_hex)
         .await?;
+    let feed_owner_address_hex = if secrets.feed_owner_key.len() == 32 {
+        Some(public_address_from_private_key(&secrets.feed_owner_key)?)
+    } else {
+        None
+    };
     Ok(serde_json::json!({
-        "hasFeedOwner": state.has_feed_owner,
-        "feedOwnerAddressHex": state.feed_owner_address_hex,
+        "hasFeedOwner": feed_owner_address_hex.is_some(),
+        "feedOwnerAddressHex": feed_owner_address_hex,
     }))
 }
 
 pub async fn stamp_chunk(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     chunk_address_hex: String,
 ) -> Result<serde_json::Value, VaultError> {
-    serde_json::to_value(stamp_chunk_hex(storage, wallet_address_hex, chunk_address_hex).await?)
-        .map_err(|e| VaultError::internal(format!("postage result encode failed: {e:?}")))
+    serde_json::to_value(
+        stamp_chunk_hex(storage, wallet_address_hex, network_id, chunk_address_hex).await?,
+    )
+    .map_err(|e| VaultError::internal(format!("postage result encode failed: {e:?}")))
 }
 
 pub async fn stamp_chunk_with_cache(
     storage: &VaultStorage,
     cache: &RefCell<StampSignerCache>,
     wallet_address_hex: &str,
+    network_id: u64,
     chunk_address_hex: String,
 ) -> Result<serde_json::Value, VaultError> {
     serde_json::to_value(
-        stamp_chunk_hex_with_cache(storage, cache, wallet_address_hex, chunk_address_hex).await?,
+        stamp_chunk_hex_with_cache(
+            storage,
+            cache,
+            wallet_address_hex,
+            network_id,
+            chunk_address_hex,
+        )
+        .await?,
     )
     .map_err(|e| VaultError::internal(format!("postage result encode failed: {e:?}")))
 }
@@ -210,23 +245,28 @@ pub async fn stamp_chunk_with_cache(
 pub async fn reset_stamp(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
 ) -> Result<serde_json::Value, VaultError> {
-    let secrets = load_batch_secrets(storage, wallet_address_hex).await?;
+    let secrets = load_batch_secrets(storage, wallet_address_hex, network_id).await?;
     let batch_id_hex = hex::encode(&secrets.batch_id);
     let counters_cleared = storage
-        .reset_stamp_counters_for_wallet(wallet_address_hex, &batch_id_hex)
+        .reset_stamp_counters_for_wallet(wallet_address_hex, network_id, &batch_id_hex)
         .await?;
     Ok(serde_json::json!({
         "reset": true,
+        "networkId": network_id,
         "batchIdHex": batch_id_hex,
         "countersCleared": counters_cleared,
-        "publicState": storage.public_batch_state_for_wallet(wallet_address_hex).await?
+        "publicState": storage
+            .public_batch_state_for_wallet_network(wallet_address_hex, network_id)
+            .await?
     }))
 }
 
 pub async fn stamp_chunk_from_database(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     chunk_address: Vec<u8>,
 ) -> Result<PostageStampResult, VaultError> {
     if chunk_address.len() != 32 {
@@ -235,13 +275,20 @@ pub async fn stamp_chunk_from_database(
             chunk_address.len()
         )));
     }
-    stamp_chunk_hex(storage, wallet_address_hex, hex::encode(chunk_address)).await
+    stamp_chunk_hex(
+        storage,
+        wallet_address_hex,
+        network_id,
+        hex::encode(chunk_address),
+    )
+    .await
 }
 
 pub async fn stamp_chunk_from_database_cached(
     storage: &VaultStorage,
     cache: &RefCell<StampSignerCache>,
     wallet_address_hex: &str,
+    network_id: u64,
     chunk_address: Vec<u8>,
 ) -> Result<PostageStampResult, VaultError> {
     if chunk_address.len() != 32 {
@@ -254,6 +301,7 @@ pub async fn stamp_chunk_from_database_cached(
         storage,
         cache,
         wallet_address_hex,
+        network_id,
         hex::encode(chunk_address),
     )
     .await
@@ -262,14 +310,16 @@ pub async fn stamp_chunk_from_database_cached(
 async fn stamp_chunk_hex(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     chunk_address_hex: String,
 ) -> Result<PostageStampResult, VaultError> {
     let chunk_address = decode_hex_exact("chunk_address_hex", &chunk_address_hex, 32)?;
-    let secrets = load_batch_secrets(storage, wallet_address_hex).await?;
+    let secrets = load_batch_secrets(storage, wallet_address_hex, network_id).await?;
     let signer = PrivateKeySigner::from_slice(&secrets.batch_owner_key)
         .map_err(|e| VaultError::internal(format!("invalid batch owner key: {e:?}")))?;
     let batch = CachedStampSigner {
         wallet_address_hex: normalize_wallet_address_hex(wallet_address_hex)?,
+        network_id,
         batch_id_hex: hex::encode(&secrets.batch_id),
         batch_id: secrets.batch_id,
         batch_bucket_limit: secrets.batch_bucket_limit,
@@ -282,10 +332,11 @@ async fn stamp_chunk_hex_with_cache(
     storage: &VaultStorage,
     cache: &RefCell<StampSignerCache>,
     wallet_address_hex: &str,
+    network_id: u64,
     chunk_address_hex: String,
 ) -> Result<PostageStampResult, VaultError> {
     let chunk_address = decode_hex_exact("chunk_address_hex", &chunk_address_hex, 32)?;
-    let batch = load_cached_stamp_signer(storage, cache, wallet_address_hex).await?;
+    let batch = load_cached_stamp_signer(storage, cache, wallet_address_hex, network_id).await?;
     sign_stamp(storage, wallet_address_hex, batch.as_ref(), chunk_address).await
 }
 
@@ -299,6 +350,7 @@ async fn sign_stamp(
         reserve_stamp_index(storage, wallet_address_hex, batch, &chunk_address).await?;
     if reservation.bucket_full {
         return Ok(PostageStampResult {
+            network_id: reservation.network_id,
             bucket_full: true,
             stamp_hex: None,
             batch_id_hex: reservation.batch_id_hex,
@@ -348,6 +400,7 @@ async fn sign_stamp(
     ]
     .concat();
     Ok(PostageStampResult {
+        network_id: reservation.network_id,
         bucket_full: false,
         stamp_hex: Some(hex::encode(stamp)),
         batch_id_hex: reservation.batch_id_hex,
@@ -362,19 +415,22 @@ async fn load_cached_stamp_signer(
     storage: &VaultStorage,
     cache: &RefCell<StampSignerCache>,
     wallet_address_hex: &str,
+    network_id: u64,
 ) -> Result<Rc<CachedStampSigner>, VaultError> {
     let wallet = normalize_wallet_address_hex(wallet_address_hex)?;
     if let Some(current) = cache.borrow().current.as_ref()
         && current.wallet_address_hex == wallet
+        && current.network_id == network_id
     {
         return Ok(current.clone());
     }
 
-    let secrets = load_batch_secrets(storage, &wallet).await?;
+    let secrets = load_batch_secrets(storage, &wallet, network_id).await?;
     let signer = PrivateKeySigner::from_slice(&secrets.batch_owner_key)
         .map_err(|e| VaultError::internal(format!("invalid batch owner key: {e:?}")))?;
     let current = Rc::new(CachedStampSigner {
         wallet_address_hex: wallet,
+        network_id,
         batch_id_hex: hex::encode(&secrets.batch_id),
         batch_id: secrets.batch_id,
         batch_bucket_limit: secrets.batch_bucket_limit,
@@ -387,6 +443,7 @@ async fn load_cached_stamp_signer(
 pub async fn create_feed_update_soc_with_stamp(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     topic: String,
     feed_index: u64,
     wrapped_content_b64: String,
@@ -396,6 +453,7 @@ pub async fn create_feed_update_soc_with_stamp(
         create_feed_update_soc_with_stamp_from_database(
             storage,
             wallet_address_hex,
+            network_id,
             topic,
             feed_index,
             wrapped_content,
@@ -408,6 +466,7 @@ pub async fn create_feed_update_soc_with_stamp(
 pub async fn create_feed_update_soc_with_stamp_from_database(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
     topic: String,
     feed_index: u64,
     wrapped_content: Vec<u8>,
@@ -417,9 +476,16 @@ pub async fn create_feed_update_soc_with_stamp_from_database(
         .ensure_feed_owner_key_for_wallet(wallet_address_hex)
         .await?;
     let soc = make_soc_with_owner_key(&wrapped_content, &feed_owner_key, &id_bytes).await?;
-    let stamp = stamp_chunk_hex(storage, wallet_address_hex, hex::encode(&soc.soc_address)).await?;
+    let stamp = stamp_chunk_hex(
+        storage,
+        wallet_address_hex,
+        network_id,
+        hex::encode(&soc.soc_address),
+    )
+    .await?;
 
     Ok(FeedUpdateSocWithStampResult {
+        network_id,
         soc_chunk_hex: hex::encode(soc.soc_chunk),
         soc_address_hex: hex::encode(soc.soc_address),
         feed_owner_address_hex: hex::encode(soc.owner_address),
@@ -444,9 +510,10 @@ fn decode_b64(label: &str, value: &str) -> Result<Vec<u8>, VaultError> {
 async fn load_batch_secrets(
     storage: &VaultStorage,
     wallet_address_hex: &str,
+    network_id: u64,
 ) -> Result<VaultSecrets, VaultError> {
     let secrets = storage
-        .load_or_default_secrets_for_wallet(wallet_address_hex)
+        .load_or_default_batch_secrets_for_wallet_network(wallet_address_hex, network_id)
         .await?;
     if secrets.batch_owner_key.len() != 32 {
         return Err(VaultError::denied(
@@ -476,12 +543,14 @@ async fn reserve_stamp_index(
     let (index, bucket_full) = storage
         .reserve_bucket_for_wallet(
             wallet_address_hex,
+            batch.network_id,
             &batch.batch_id_hex,
             bucket,
             batch.batch_bucket_limit,
         )
         .await?;
     Ok(StampReservation {
+        network_id: batch.network_id,
         bucket_full,
         batch_id_hex: batch.batch_id_hex.clone(),
         chunk_address_hex: hex::encode(chunk_address),

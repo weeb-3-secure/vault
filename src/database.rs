@@ -99,16 +99,48 @@ impl VaultStorage {
             .unwrap_or_default())
     }
 
+    pub async fn load_batch_secrets_for_wallet_network(
+        &self,
+        wallet_address_hex: &str,
+        network_id: u64,
+    ) -> Result<Option<VaultSecrets>, VaultError> {
+        let key = wallet_network_batch_secrets_key(wallet_address_hex, network_id)?;
+        self.get_json(STORE_SECRETS, &key).await
+    }
+
+    pub async fn save_batch_secrets_for_wallet_network(
+        &self,
+        wallet_address_hex: &str,
+        network_id: u64,
+        secrets: &VaultSecrets,
+    ) -> Result<(), VaultError> {
+        let key = wallet_network_batch_secrets_key(wallet_address_hex, network_id)?;
+        self.set_json(STORE_SECRETS, &key, secrets).await
+    }
+
+    pub async fn load_or_default_batch_secrets_for_wallet_network(
+        &self,
+        wallet_address_hex: &str,
+        network_id: u64,
+    ) -> Result<VaultSecrets, VaultError> {
+        Ok(self
+            .load_batch_secrets_for_wallet_network(wallet_address_hex, network_id)
+            .await?
+            .unwrap_or_default())
+    }
+
     pub async fn reserve_bucket_for_wallet(
         &self,
         wallet_address_hex: &str,
+        network_id: u64,
         batch_id_hex: &str,
         bucket: u32,
         bucket_limit: u32,
     ) -> Result<(u32, bool), VaultError> {
         let wallet = normalize_wallet_address_hex(wallet_address_hex)?;
+        let network = normalize_network_id(network_id)?;
         let cleaned = batch_id_hex.strip_prefix("0x").unwrap_or(batch_id_hex);
-        let key = format!("stamp:{wallet}:{cleaned}:{bucket}");
+        let key = format!("stamp:{wallet}:network:{network}:{cleaned}:{bucket}");
         let tx = self
             .db
             .transaction(STORE_COUNTERS)
@@ -132,9 +164,10 @@ impl VaultStorage {
     pub async fn reset_stamp_counters_for_wallet(
         &self,
         wallet_address_hex: &str,
+        network_id: u64,
         batch_id_hex: &str,
     ) -> Result<u32, VaultError> {
-        let prefix = stamp_counter_prefix(wallet_address_hex, batch_id_hex)?;
+        let prefix = stamp_counter_prefix(wallet_address_hex, network_id, batch_id_hex)?;
         let upper = format!("{prefix}~");
         let tx = self
             .db
@@ -160,17 +193,18 @@ impl VaultStorage {
         Ok(deleted)
     }
 
-    pub async fn ensure_batch_owner_key_for_wallet(
+    pub async fn ensure_batch_owner_key_for_wallet_network(
         &self,
         wallet_address_hex: &str,
+        network_id: u64,
     ) -> Result<Vec<u8>, VaultError> {
         let mut secrets = self
-            .load_or_default_secrets_for_wallet(wallet_address_hex)
+            .load_or_default_batch_secrets_for_wallet_network(wallet_address_hex, network_id)
             .await?;
         if secrets.batch_owner_key.len() != 32 {
             let mut key = random_32()?;
             secrets.batch_owner_key = key.clone();
-            self.save_secrets_for_wallet(wallet_address_hex, &secrets)
+            self.save_batch_secrets_for_wallet_network(wallet_address_hex, network_id, &secrets)
                 .await?;
             key.zeroize();
         }
@@ -194,12 +228,17 @@ impl VaultStorage {
         Ok(secrets.feed_owner_key)
     }
 
-    pub async fn public_batch_state_for_wallet(
+    pub async fn public_batch_state_for_wallet_network(
         &self,
         wallet_address_hex: &str,
+        network_id: u64,
     ) -> Result<PublicBatchState, VaultError> {
         let wallet_address_hex = normalize_wallet_address_hex(wallet_address_hex)?;
+        let network_id = normalize_network_id(network_id)?;
         let secrets = self
+            .load_or_default_batch_secrets_for_wallet_network(&wallet_address_hex, network_id)
+            .await?;
+        let wallet_secrets = self
             .load_or_default_secrets_for_wallet(&wallet_address_hex)
             .await?;
         let has_batch_owner = secrets.batch_owner_key.len() == 32;
@@ -210,8 +249,10 @@ impl VaultStorage {
         } else {
             None
         };
-        let feed_owner_address_hex = if secrets.feed_owner_key.len() == 32 {
-            Some(public_address_from_private_key(&secrets.feed_owner_key)?)
+        let feed_owner_address_hex = if wallet_secrets.feed_owner_key.len() == 32 {
+            Some(public_address_from_private_key(
+                &wallet_secrets.feed_owner_key,
+            )?)
         } else {
             None
         };
@@ -228,6 +269,7 @@ impl VaultStorage {
         };
         Ok(PublicBatchState {
             wallet_address_hex: Some(wallet_address_hex),
+            network_id,
             has_batch_owner,
             has_batch,
             batch_id_hex: if secrets.batch_id.is_empty() {
@@ -241,7 +283,7 @@ impl VaultStorage {
             batch_valid_until_ms: secrets.batch_valid_until_ms,
             batch_last_validity_check_ms: secrets.batch_last_validity_check_ms,
             batch_validity_status,
-            has_feed_owner: secrets.feed_owner_key.len() == 32,
+            has_feed_owner: wallet_secrets.feed_owner_key.len() == 32,
             feed_owner_address_hex,
         })
     }
@@ -249,9 +291,11 @@ impl VaultStorage {
 
 fn stamp_counter_prefix(
     wallet_address_hex: &str,
+    network_id: u64,
     batch_id_hex: &str,
 ) -> Result<String, VaultError> {
     let wallet = normalize_wallet_address_hex(wallet_address_hex)?;
+    let network = normalize_network_id(network_id)?;
     let cleaned = batch_id_hex.strip_prefix("0x").unwrap_or(batch_id_hex);
     let decoded = hex::decode(cleaned)
         .map_err(|e| VaultError::internal(format!("invalid batch id hex: {e:?}")))?;
@@ -261,7 +305,7 @@ fn stamp_counter_prefix(
             decoded.len()
         )));
     }
-    Ok(format!("stamp:{wallet}:{cleaned}:"))
+    Ok(format!("stamp:{wallet}:network:{network}:{cleaned}:"))
 }
 
 pub fn random_32() -> Result<Vec<u8>, VaultError> {
@@ -286,10 +330,28 @@ pub fn normalize_wallet_address_hex(value: &str) -> Result<String, VaultError> {
     Ok(hex::encode(decoded))
 }
 
+pub fn normalize_network_id(value: u64) -> Result<u64, VaultError> {
+    if value == 0 {
+        return Err(VaultError::denied("networkId must be nonzero"));
+    }
+    Ok(value)
+}
+
 pub fn wallet_secrets_key(wallet_address_hex: &str) -> Result<String, VaultError> {
     Ok(format!(
         "wallet:{}",
         normalize_wallet_address_hex(wallet_address_hex)?
+    ))
+}
+
+pub fn wallet_network_batch_secrets_key(
+    wallet_address_hex: &str,
+    network_id: u64,
+) -> Result<String, VaultError> {
+    Ok(format!(
+        "wallet:{}:network:{}",
+        normalize_wallet_address_hex(wallet_address_hex)?,
+        normalize_network_id(network_id)?
     ))
 }
 

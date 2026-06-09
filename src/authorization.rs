@@ -20,6 +20,7 @@ pub struct TempAuthPermissionCheck<'a> {
     pub request_id: &'a str,
     pub op: &'a str,
     pub app_id: &'a str,
+    pub network_id: &'a Option<u64>,
     pub manifest_hash: &'a Option<String>,
     pub permission: VaultPermission,
     pub proof: &'a TempAuthProof,
@@ -31,6 +32,7 @@ struct TempAuthSignatureCheck<'a> {
     request_id: &'a str,
     op: &'a str,
     app_id: &'a str,
+    network_id: &'a Option<u64>,
     manifest_hash: &'a Option<String>,
     public_key_hex: &'a str,
     proof: &'a TempAuthProof,
@@ -109,6 +111,7 @@ pub async fn authorize_temp_auth(
     client_origin: &str,
     input: TempAuthGrantInput,
 ) -> Result<TempAuthGrant, VaultError> {
+    crate::auth_scope::validate_temp_auth_network_scope(&input)?;
     let public_key_hex = normalize_public_key_hex(&input.temp_auth_public_key_hex)?;
     if !config.trusted_shell_build_ids.is_empty() {
         let Some(build_id) = input.shell_build_id.as_ref() else {
@@ -136,6 +139,7 @@ pub async fn authorize_temp_auth(
         "vaultOrigin": config.vault_origin,
         "clientOrigin": client_origin,
         "appId": input.app_id,
+        "networkId": input.network_id,
         "manifestHash": input.manifest_hash,
         "tempAuthPublicKeyHex": public_key_hex,
         "shellBuildId": input.shell_build_id,
@@ -162,6 +166,7 @@ pub async fn authorize_temp_auth(
     let grant = TempAuthGrant {
         client_origin: client_origin.to_string(),
         app_id: input.app_id,
+        network_id: input.network_id,
         manifest_hash: input.manifest_hash,
         temp_auth_public_key_hex: public_key_hex.clone(),
         shell_build_id: input.shell_build_id,
@@ -271,6 +276,7 @@ fn wallet_authorization_message(authorization_payload: &Value) -> String {
     let client_origin = payload_string(authorization_payload, "clientOrigin");
     let vault_origin = payload_string(authorization_payload, "vaultOrigin");
     let app_id = payload_string(authorization_payload, "appId");
+    let network_id = payload_network_id(authorization_payload, "networkId");
     let manifest_hash = payload_optional_string(authorization_payload, "manifestHash");
     let permissions = payload_string_list(authorization_payload, "permissions");
     let allowed_topics = payload_string_list(authorization_payload, "allowedTopics");
@@ -289,6 +295,7 @@ fn wallet_authorization_message(authorization_payload: &Value) -> String {
         format!("Allowed vault functions:\n{permissions}"),
         format!("Allowed feed topics:\n{allowed_topics}"),
         format!("App id:\n{app_id}"),
+        format!("Swarm network id:\n{network_id}"),
         format!("Manifest hash:\n{manifest_hash}"),
         format!("Temporary authorization public key:\n{temp_auth_public_key}"),
         format!("Expires at Unix milliseconds:\n{expires_at_ms}"),
@@ -311,6 +318,15 @@ fn payload_optional_string(payload: &Value, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or("(none)")
         .to_string()
+}
+
+fn payload_network_id(payload: &Value, name: &str) -> String {
+    match payload.get(name).and_then(Value::as_u64) {
+        Some(1) => "1 (mainnet)".to_string(),
+        Some(10) => "10 (testnet)".to_string(),
+        Some(value) => value.to_string(),
+        None => "(none)".to_string(),
+    }
 }
 
 fn payload_string_list(payload: &Value, name: &str) -> String {
@@ -373,6 +389,9 @@ pub async fn require_temp_auth_permission(
     if grant.app_id != check.app_id || grant.manifest_hash != *check.manifest_hash {
         return Err(VaultError::denied("temp auth grant app identity mismatch"));
     }
+    if grant.network_id != *check.network_id {
+        return Err(VaultError::denied("temp auth grant network mismatch"));
+    }
     let now = Date::now();
     if now > grant.expires_at_ms {
         return Err(VaultError::denied("temp auth grant expired"));
@@ -390,6 +409,7 @@ pub async fn require_temp_auth_permission(
             request_id: check.request_id,
             op: check.op,
             app_id: check.app_id,
+            network_id: check.network_id,
             manifest_hash: check.manifest_hash,
             public_key_hex: &public_key_hex,
             proof: check.proof,
@@ -439,6 +459,7 @@ fn verify_request_signature(
     if signed.request_id != check.request_id
         || signed.op != check.op
         || signed.app_id != check.app_id
+        || signed.network_id != *check.network_id
         || signed.manifest_hash != *check.manifest_hash
     {
         return Err(VaultError::denied(

@@ -107,6 +107,7 @@ impl Weeb3SecureVaultClient {
     #[wasm_bindgen(js_name = authorizeTempAuth)]
     pub async fn authorize_temp_auth(&self, options: JsValue) -> Result<JsValue, JsValue> {
         let app_id = string_prop(&options, "appId").unwrap_or_else(|| DEFAULT_CLIENT_NAME.into());
+        let network_id = optional_u64_prop(&options, "networkId");
         let manifest_hash = nullable_string_prop(&options, "manifestHash");
         let permissions = value_prop(&options, "permissions")
             .and_then(|value| serde_wasm_bindgen::from_value::<Value>(value).ok())
@@ -119,6 +120,7 @@ impl Weeb3SecureVaultClient {
         let message = json!({
             "grant": {
                 "appId": app_id,
+                "networkId": network_id,
                 "manifestHash": manifest_hash,
                 "tempAuthPublicKeyHex": temp_auth_public_key_hex,
                 "shellBuildId": self.inner.shell_build_id.borrow().clone(),
@@ -140,13 +142,22 @@ impl Weeb3SecureVaultClient {
 
     #[wasm_bindgen(js_name = checkBatchState)]
     pub async fn check_batch_state(&self, options: JsValue) -> Result<JsValue, JsValue> {
-        self.authed_rpc("checkBatchState", identity(&options), json!({}), json!({}))
-            .await
+        let network_id = required_network_id(&options, "checkBatchState")?;
+        let payload = json!({ "networkId": network_id });
+        self.authed_rpc(
+            "checkBatchState",
+            identity(&options),
+            payload.clone(),
+            payload,
+        )
+        .await
     }
 
     #[wasm_bindgen(js_name = prepareBatchPurchase)]
     pub async fn prepare_batch_purchase(&self, options: JsValue) -> Result<JsValue, JsValue> {
+        let network_id = required_network_id(&options, "prepareBatchPurchase")?;
         let payload = json!({
+            "networkId": network_id,
             "depth": u8_prop(&options, "depth").ok_or_else(|| JsValue::from_str("depth is required"))?,
             "validityDays": u64_prop(&options, "validityDays").ok_or_else(|| JsValue::from_str("validityDays is required"))?,
         });
@@ -161,8 +172,10 @@ impl Weeb3SecureVaultClient {
 
     #[wasm_bindgen(js_name = commitBatchPurchase)]
     pub async fn commit_batch_purchase(&self, options: JsValue) -> Result<JsValue, JsValue> {
+        let network_id = required_network_id(&options, "commitBatchPurchase")?;
         let batch_id_hex = required_hex_prop(&options, "batchIdHex")?;
         let payload = json!({
+            "networkId": network_id,
             "batchIdHex": batch_id_hex,
             "batchBucketLimit": u32_prop(&options, "batchBucketLimit").ok_or_else(|| JsValue::from_str("batchBucketLimit is required"))?,
             "batchDepth": optional_u8_prop(&options, "batchDepth"),
@@ -191,17 +204,20 @@ impl Weeb3SecureVaultClient {
 
     #[wasm_bindgen(js_name = stampChunk)]
     pub async fn stamp_chunk(&self, options: JsValue) -> Result<JsValue, JsValue> {
+        let network_id = required_network_id(&options, "stampChunk")?;
         let chunk_address_hex = bytes_or_hex_prop(&options, "chunkAddress")
             .or_else(|| string_prop(&options, "chunkAddressHex").map(strip_0x))
             .ok_or_else(|| JsValue::from_str("chunkAddress is required"))?;
-        let payload = json!({ "chunkAddressHex": chunk_address_hex });
+        let payload = json!({ "networkId": network_id, "chunkAddressHex": chunk_address_hex });
         self.authed_rpc("stampChunk", identity(&options), payload.clone(), payload)
             .await
     }
 
     #[wasm_bindgen(js_name = resetStamp)]
     pub async fn reset_stamp(&self, options: JsValue) -> Result<JsValue, JsValue> {
-        self.authed_rpc("resetStamp", identity(&options), json!({}), json!({}))
+        let network_id = required_network_id(&options, "resetStamp")?;
+        let payload = json!({ "networkId": network_id });
+        self.authed_rpc("resetStamp", identity(&options), payload.clone(), payload)
             .await
     }
 
@@ -210,6 +226,7 @@ impl Weeb3SecureVaultClient {
         &self,
         options: JsValue,
     ) -> Result<JsValue, JsValue> {
+        let network_id = required_network_id(&options, "createFeedUpdateSocWithStamp")?;
         let topic =
             string_prop(&options, "topic").ok_or_else(|| JsValue::from_str("topic is required"))?;
         let feed_index = u64_prop(&options, "feedIndex")
@@ -218,6 +235,7 @@ impl Weeb3SecureVaultClient {
             .or_else(|| bytes_prop(&options, "wrappedContent").map(|bytes| B64.encode(bytes)))
             .ok_or_else(|| JsValue::from_str("wrappedContent is required"))?;
         let payload = json!({
+            "networkId": network_id,
             "topic": topic,
             "feedIndex": feed_index,
             "wrappedContentB64": wrapped_content_b64,
@@ -233,7 +251,9 @@ impl Weeb3SecureVaultClient {
 
     #[wasm_bindgen(js_name = putMigratedSecrets)]
     pub async fn put_migrated_secrets(&self, options: JsValue) -> Result<JsValue, JsValue> {
+        let network_id = required_network_id(&options, "putMigratedSecrets")?;
         let payload = json!({
+            "networkId": network_id,
             "batchIdHex": nullable_hex_prop(&options, "batchIdHex"),
             "batchOwnerKeyHex": nullable_hex_prop(&options, "batchOwnerKeyHex"),
             "batchBucketLimit": optional_u32_prop(&options, "batchBucketLimit"),
@@ -287,6 +307,9 @@ impl Weeb3SecureVaultClient {
         request["op"] = Value::String(op.to_string());
         request["requestId"] = Value::String(request_id.clone());
         request["appId"] = Value::String(identity.app_id);
+        if let Some(network_id) = identity.network_id {
+            request["networkId"] = Value::Number(network_id.into());
+        }
         request["manifestHash"] = identity
             .manifest_hash
             .map(Value::String)
@@ -333,6 +356,7 @@ impl Weeb3SecureVaultClient {
             "requestId": request_id,
             "op": op,
             "appId": identity.app_id,
+            "networkId": identity.network_id,
             "manifestHash": identity.manifest_hash,
             "payloadHashHex": payload_hash_hex(payload).map_err(|e| JsValue::from_str(&e.message))?,
             "issuedAtMs": js_sys::Date::now(),
@@ -375,13 +399,25 @@ impl ClientOptions {
 #[derive(Clone)]
 struct RequestIdentity {
     app_id: String,
+    network_id: Option<u64>,
     manifest_hash: Option<String>,
 }
 
 fn identity(options: &JsValue) -> RequestIdentity {
     RequestIdentity {
         app_id: string_prop(options, "appId").unwrap_or_else(|| DEFAULT_CLIENT_NAME.into()),
+        network_id: optional_u64_prop(options, "networkId"),
         manifest_hash: nullable_string_prop(options, "manifestHash"),
+    }
+}
+
+fn required_network_id(options: &JsValue, op: &str) -> Result<u64, JsValue> {
+    match optional_u64_prop(options, "networkId") {
+        Some(0) => Err(JsValue::from_str(&format!(
+            "{op} requires a nonzero networkId"
+        ))),
+        Some(network_id) => Ok(network_id),
+        None => Err(JsValue::from_str(&format!("{op} requires networkId"))),
     }
 }
 
@@ -602,6 +638,10 @@ fn optional_u32_prop(value: &JsValue, name: &str) -> Option<u32> {
 
 fn u64_prop(value: &JsValue, name: &str) -> Option<u64> {
     value_prop(value, name)?.as_f64().map(|value| value as u64)
+}
+
+fn optional_u64_prop(value: &JsValue, name: &str) -> Option<u64> {
+    u64_prop(value, name)
 }
 
 fn optional_f64_prop(value: &JsValue, name: &str) -> Option<f64> {

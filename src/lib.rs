@@ -1,3 +1,4 @@
+mod auth_scope;
 #[cfg(target_arch = "wasm32")]
 mod authorization;
 #[cfg(target_arch = "wasm32")]

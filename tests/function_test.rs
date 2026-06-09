@@ -21,6 +21,26 @@ async fn reset_stamp_and_soc_function_test() {
             .and_then(|value| value.as_u64()),
         Some(0)
     );
+    assert_ne!(
+        report
+            .pointer("/batchOwners/testnet")
+            .and_then(|value| value.as_str()),
+        report
+            .pointer("/batchOwners/mainnet")
+            .and_then(|value| value.as_str())
+    );
+    assert_eq!(
+        report
+            .pointer("/stampReset/mainnetFirstIndex")
+            .and_then(|value| value.as_u64()),
+        Some(0)
+    );
+    assert_eq!(
+        report
+            .pointer("/stampReset/mainnetPostTestnetResetIndex")
+            .and_then(|value| value.as_u64()),
+        Some(1)
+    );
     assert_eq!(
         report
             .pointer("/soc/validByWeeb3Rule")

@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
+const MAINNET_NETWORK_ID: u64 = 1;
+const TESTNET_NETWORK_ID: u64 = 10;
+
 #[wasm_bindgen(js_name = runWeeb3SecureVaultFunctionTest)]
 pub async fn run_weeb3_secure_vault_function_test() -> Result<JsValue, JsValue> {
     let report = run_function_test_report()
@@ -20,40 +23,112 @@ pub async fn run_function_test_report() -> Result<Value, VaultError> {
     let storage = VaultStorage::open().await?;
     let wallet_address_hex = random_hex(20)?;
     let batch_id_hex = random_hex(32)?;
+    let mainnet_batch_id_hex = random_hex(32)?;
     let chunk_address = random_chunk_address()?;
 
-    operations::prepare_batch_purchase(&storage, &wallet_address_hex, 17, 1).await?;
+    let testnet_prepared = operations::prepare_batch_purchase(
+        &storage,
+        &wallet_address_hex,
+        TESTNET_NETWORK_ID,
+        17,
+        1,
+    )
+    .await?;
     operations::commit_batch_purchase(
         &storage,
         &wallet_address_hex,
+        TESTNET_NETWORK_ID,
         batch_id_hex.clone(),
         64,
         Some(17),
         None,
     )
     .await?;
+    let mainnet_prepared = operations::prepare_batch_purchase(
+        &storage,
+        &wallet_address_hex,
+        MAINNET_NETWORK_ID,
+        17,
+        1,
+    )
+    .await?;
+    operations::commit_batch_purchase(
+        &storage,
+        &wallet_address_hex,
+        MAINNET_NETWORK_ID,
+        mainnet_batch_id_hex.clone(),
+        64,
+        Some(17),
+        None,
+    )
+    .await?;
+    let testnet_batch_owner = json_string(&testnet_prepared, "batchOwnerAddressHex")?;
+    let mainnet_batch_owner = json_string(&mainnet_prepared, "batchOwnerAddressHex")?;
+    if testnet_batch_owner == mainnet_batch_owner {
+        return Err(VaultError::internal(
+            "mainnet and testnet batch owners should differ",
+        ));
+    }
 
-    let first_stamp =
-        operations::stamp_chunk_from_database(&storage, &wallet_address_hex, chunk_address.clone())
-            .await?;
-    let second_stamp =
-        operations::stamp_chunk_from_database(&storage, &wallet_address_hex, chunk_address.clone())
-            .await?;
+    let first_stamp = operations::stamp_chunk_from_database(
+        &storage,
+        &wallet_address_hex,
+        TESTNET_NETWORK_ID,
+        chunk_address.clone(),
+    )
+    .await?;
+    let second_stamp = operations::stamp_chunk_from_database(
+        &storage,
+        &wallet_address_hex,
+        TESTNET_NETWORK_ID,
+        chunk_address.clone(),
+    )
+    .await?;
     if first_stamp.index != 0 || second_stamp.index != 1 {
         return Err(VaultError::internal(format!(
             "unexpected stamp indexes before reset: {}, {}",
             first_stamp.index, second_stamp.index
         )));
     }
+    let mainnet_first_stamp = operations::stamp_chunk_from_database(
+        &storage,
+        &wallet_address_hex,
+        MAINNET_NETWORK_ID,
+        chunk_address.clone(),
+    )
+    .await?;
+    if mainnet_first_stamp.index != 0 {
+        return Err(VaultError::internal(format!(
+            "mainnet stamp counter should start independently at 0, got {}",
+            mainnet_first_stamp.index
+        )));
+    }
 
-    let reset = operations::reset_stamp(&storage, &wallet_address_hex).await?;
-    let third_stamp =
-        operations::stamp_chunk_from_database(&storage, &wallet_address_hex, chunk_address.clone())
-            .await?;
+    let reset = operations::reset_stamp(&storage, &wallet_address_hex, TESTNET_NETWORK_ID).await?;
+    let third_stamp = operations::stamp_chunk_from_database(
+        &storage,
+        &wallet_address_hex,
+        TESTNET_NETWORK_ID,
+        chunk_address.clone(),
+    )
+    .await?;
     if third_stamp.index != 0 {
         return Err(VaultError::internal(format!(
             "unexpected stamp index after reset: {}",
             third_stamp.index
+        )));
+    }
+    let mainnet_second_stamp = operations::stamp_chunk_from_database(
+        &storage,
+        &wallet_address_hex,
+        MAINNET_NETWORK_ID,
+        chunk_address.clone(),
+    )
+    .await?;
+    if mainnet_second_stamp.index != 1 {
+        return Err(VaultError::internal(format!(
+            "testnet reset should not reset mainnet counter, got {}",
+            mainnet_second_stamp.index
         )));
     }
 
@@ -63,6 +138,7 @@ pub async fn run_function_test_report() -> Result<Value, VaultError> {
             &storage,
             &cache,
             &wallet_address_hex,
+            TESTNET_NETWORK_ID,
             chunk_address.clone(),
         )
     }))
@@ -90,6 +166,7 @@ pub async fn run_function_test_report() -> Result<Value, VaultError> {
     let feed_update = operations::create_feed_update_soc_with_stamp_from_database(
         &storage,
         &wallet_address_hex,
+        TESTNET_NETWORK_ID,
         "weeb-3-secure-function-test".to_string(),
         0,
         wrapped_content,
@@ -109,12 +186,19 @@ pub async fn run_function_test_report() -> Result<Value, VaultError> {
     Ok(json!({
         "ok": true,
         "walletAddressHex": wallet_address_hex,
+        "batchOwners": {
+            "testnet": testnet_batch_owner,
+            "mainnet": mainnet_batch_owner
+        },
         "batchIdHex": batch_id_hex,
+        "mainnetBatchIdHex": mainnet_batch_id_hex,
         "stampReset": {
             "firstIndex": first_stamp.index,
             "secondIndex": second_stamp.index,
+            "mainnetFirstIndex": mainnet_first_stamp.index,
             "reset": reset,
             "postResetIndex": third_stamp.index,
+            "mainnetPostTestnetResetIndex": mainnet_second_stamp.index,
             "concurrentCachedIndexes": concurrent_indexes
         },
         "soc": {
@@ -125,6 +209,14 @@ pub async fn run_function_test_report() -> Result<Value, VaultError> {
             "feedIndex": feed_update.feed_index
         }
     }))
+}
+
+fn json_string(value: &Value, field: &str) -> Result<String, VaultError> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .ok_or_else(|| VaultError::internal(format!("missing string field {field}")))
 }
 
 fn valid_soc_by_weeb3_rule(chunk_content: &[u8], address: &[u8]) -> Result<bool, VaultError> {
